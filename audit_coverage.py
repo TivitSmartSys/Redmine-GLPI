@@ -52,6 +52,10 @@ class FieldCoverage:
     distinct_values: int = 0
     covered: int = 0
     missing: list[MissingValue] = field(default_factory=list)
+    # Values absent from the list that the entry's `fallback` (mapping.yml)
+    # will write as that fallback - not lost, but not migrated as themselves.
+    fallback: str = ""
+    to_fallback: list[MissingValue] = field(default_factory=list)
     error: str = ""
 
 
@@ -62,23 +66,32 @@ class CoverageResult:
     fields: list[FieldCoverage] = field(default_factory=list)
     missing_total: int = 0
     affected_issues: int = 0
+    fallback_total: int = 0
+    fallback_issues: int = 0
 
     @property
     def complete(self) -> bool:
         return self.missing_total == 0
 
 
-def dropdown_entries(mapping: dict) -> list[tuple[str, str]]:
-    """(Redmine custom field name, GLPI dictionary itemtype) pairs."""
-    pairs: list[tuple[str, str]] = []
+def dropdown_entries(mapping: dict) -> list[tuple[str, str, str]]:
+    """(Redmine custom field name, GLPI dictionary itemtype, fallback) triples.
+
+    `fallback` is "" for every entry but the ones mapping.yml gives one.
+    """
+    triples: list[tuple[str, str, str]] = []
     for section in ("container15", "container26"):
         for entry in mapping.get(section) or []:
             if entry.get("transform") != "dropdown":
                 continue
             for source in entry.get("sources") or []:
                 if source.get("from") == "custom_field":
-                    pairs.append((source["name"], entry["itemtype"]))
-    return pairs
+                    triples.append((
+                        source["name"],
+                        entry["itemtype"],
+                        str(entry.get("fallback") or "").strip(),
+                    ))
+    return triples
 
 
 def collect_coverage(
@@ -92,8 +105,10 @@ def collect_coverage(
     Emits exactly the lines this script has always printed. Raises ApiError,
     which the caller renders through messages.redact().
     """
-    pairs = dropdown_entries(mapping)
-    wanted = {normalise_name(name): (name, itemtype) for name, itemtype in pairs}
+    wanted = {
+        normalise_name(name): (name, itemtype, fallback)
+        for name, itemtype, fallback in dropdown_entries(mapping)
+    }
     result = CoverageResult(tracker=tracker)
 
     # value counts per Redmine field name
@@ -121,7 +136,7 @@ def collect_coverage(
     with GlpiClient(
         settings.glpi_url, settings.glpi_user_token, settings.glpi_app_token
     ) as glpi:
-        for key, (field_name, itemtype) in sorted(wanted.items()):
+        for key, (field_name, itemtype, fallback) in sorted(wanted.items()):
             counter = observed.get(key)
             if not counter:
                 continue
@@ -139,6 +154,11 @@ def collect_coverage(
             for value, count in counter.most_common():
                 target = glpi.resolve_dropdown(itemtype, value)
                 (covered if target is not None else missing).append((value, count))
+            # A fallback only rescues the misses if it exists in the list itself.
+            fallback_ok = bool(fallback) and glpi.resolve_dropdown(itemtype, fallback) is not None
+            to_fallback = missing if fallback_ok else []
+            if fallback_ok:
+                missing = []
 
             coverage = FieldCoverage(
                 field_name=field_name,
@@ -147,10 +167,16 @@ def collect_coverage(
                 distinct_values=len(counter),
                 covered=len(covered),
                 missing=[MissingValue(value=value, count=count) for value, count in missing],
+                fallback=fallback if fallback_ok else "",
+                to_fallback=[MissingValue(value=v, count=c) for v, c in to_fallback],
             )
             result.fields.append(coverage)
 
-            status = "OK" if not missing else "FALTAM VALORES"
+            status = (
+                "FALTAM VALORES" if missing
+                else f"OK — fora da lista vira {fallback!r}" if to_fallback
+                else "OK"
+            )
             emit("-" * WIDTH)
             emit(f"{field_name}  [{status}]")
             emit(f"  dicionário GLPI: {itemtype} ({len(dictionary)} entrada(s))")
@@ -162,6 +188,12 @@ def collect_coverage(
                 result.missing_total += 1
                 result.affected_issues += count
                 emit(f"    [PERDIDO] {value!r} — usado em {count} issue(s)")
+            if fallback and not fallback_ok:
+                emit(f"    [ATENÇÃO] o valor padrão {fallback!r} não existe na lista")
+            for value, count in to_fallback:
+                result.fallback_total += 1
+                result.fallback_issues += count
+                emit(f"    [→ {fallback}] {value!r} — usado em {count} issue(s)")
 
     emit("-" * WIDTH)
     emit("")
@@ -182,6 +214,12 @@ def collect_coverage(
         emit(
             "RESULTADO: cobertura completa. Todos os valores de lista usados no "
             "Redmine\nexistem nos dicionários do GLPI."
+        )
+    if result.fallback_total:
+        emit(
+            f"\n{result.fallback_total} valor(es) fora da lista serão gravados como o "
+            f"valor padrão do campo,\nem {result.fallback_issues} preenchimento(s) "
+            "(regra do responsável; o original fica no relatório)."
         )
     emit("=" * WIDTH)
 

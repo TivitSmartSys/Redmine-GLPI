@@ -472,6 +472,30 @@ class Reporter:
                 messages.REPORT_TRUNCATED_LOST.format(value=record.raw_value[len(kept):])
             )
 
+    def _section_fallback(self) -> None:
+        """List values written as a mapping entry's `fallback`.
+
+        Unnumbered, like the truncated block: the field reached GLPI and stays
+        in section 7's WRITTEN bucket. What the reader must still be able to
+        see is the Redmine value that GLPI's list had no place for.
+        """
+        records = [r for r in self._plan.all_records() if r.fallback_from]
+        self._section(messages.REPORT_SECTION_FALLBACK)
+        self._add(messages.REPORT_FALLBACK_INTRO)
+        if not records:
+            self._add(messages.REPORT_FALLBACK_NONE)
+            return
+        for record in records:
+            self._add(
+                messages.REPORT_FALLBACK_LINE.format(
+                    column=record.target_column,
+                    source=record.source_label,
+                    origin=f", {record.origin}" if record.origin else "",
+                    original=record.fallback_from,
+                    fallback=record.fallback_to,
+                )
+            )
+
     def _section_skipped_children(self) -> None:
         self._section(messages.REPORT_SECTION_SKIPPED)
         self._add(messages.REPORT_SECTION_SKIPPED_INTRO)
@@ -763,6 +787,7 @@ class Reporter:
         self._section_unresolved()
         self._section_mandatory()
         self._section_truncated()
+        self._section_fallback()
         self._section_skipped_children()
         self._section_relations()
         self._section_never_write()

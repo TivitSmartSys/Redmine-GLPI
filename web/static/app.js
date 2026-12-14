@@ -512,6 +512,17 @@ function renderAudit(result) {
       result.missing_total ? "warning" : null
     )
   );
+  if (result.fallback_total) {
+    // Values outside the GLPI list that mapping.yml's `fallback` writes as
+    // the default instead (Tipo do Projeto -> "Outro", rule of 2026-11-18).
+    row.appendChild(
+      kpi(
+        "Gravados como padrão",
+        result.fallback_total,
+        result.fallback_issues + " preenchimento(s)"
+      )
+    );
+  }
 
   const body = $("audit-table").querySelector("tbody");
   body.textContent = "";
@@ -520,6 +531,13 @@ function renderAudit(result) {
       const tr = document.createElement("tr");
       tr.appendChild(el("td", "strong", field.field_name));
       tr.appendChild(el("td", "wrap", miss.value));
+      tr.appendChild(el("td", "num", miss.count));
+      body.appendChild(tr);
+    }
+    for (const miss of field.to_fallback || []) {
+      const tr = document.createElement("tr");
+      tr.appendChild(el("td", "strong", field.field_name));
+      tr.appendChild(el("td", "wrap", miss.value + "  →  " + field.fallback));
       tr.appendChild(el("td", "num", miss.count));
       body.appendChild(tr);
     }

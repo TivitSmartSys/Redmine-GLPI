@@ -2,7 +2,7 @@
 first 15 rows.
 
 CLAUDE.md's documented trap: without an explicit `range`, GLPI answers a list
-search with the first 15 rows only. searchText[rdmfield] is a substring match,
+search with the first 15 rows only. searchText[rdmfieldtwo] is a substring match,
 so marker "1240" also matches "11240" and "12400".."12409" - on a container-15
 table growing towards 5627 rows the exact-match row can sit outside that
 15-row window, check_already_migrated then returns None and the project is
@@ -46,8 +46,8 @@ def test_full_range_is_requested():
 def test_exact_match_beyond_the_first_15_substring_hits_is_still_found():
     # 19 substring-only hits ("12400".."12418"), then the exact match last -
     # position 20, well past the server's un-ranged 15-row default.
-    rows = [{"id": i, "rdmfield": f"1240{i}"} for i in range(19)]
-    rows.append({"id": 999, "rdmfield": "1240"})
+    rows = [{"id": i, "rdmfieldtwo": f"1240{i}"} for i in range(19)]
+    rows.append({"id": 999, "rdmfieldtwo": "1240"})
     glpi = TruncatingRecorder(rows)
 
     result = glpi.find_by_rdmfield(1240)
@@ -58,12 +58,12 @@ def test_exact_match_beyond_the_first_15_substring_hits_is_still_found():
 def test_without_full_range_the_exact_match_would_be_missed():
     """Proves the fixture itself reproduces the real trap: an un-ranged read
     truncated to 15 rows never reaches the exact match sitting at position 20."""
-    rows = [{"id": i, "rdmfield": f"1240{i}"} for i in range(19)]
-    rows.append({"id": 999, "rdmfield": "1240"})
+    rows = [{"id": i, "rdmfieldtwo": f"1240{i}"} for i in range(19)]
+    rows.append({"id": 999, "rdmfieldtwo": "1240"})
     glpi = TruncatingRecorder(rows)
 
     truncated = glpi._search("PluginFieldsProjectcamposadicionaisprojeto",
-                              {"searchText[rdmfield]": "1240"}, full_range=False)
+                              {"searchText[rdmfieldtwo]": "1240"}, full_range=False)
 
     assert all(row["id"] != 999 for row in truncated)
 

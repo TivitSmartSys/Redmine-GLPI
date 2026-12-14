@@ -19,8 +19,8 @@ import requests
 
 from clients.errors import RedmineError
 from config.settings import (
-    DOWNLOAD_RETRY_ATTEMPTS,
-    DOWNLOAD_RETRY_BACKOFF_SECONDS,
+    REDMINE_RETRY_ATTEMPTS,
+    REDMINE_RETRY_BACKOFF_SECONDS,
     HTTP_TIMEOUT_SECONDS,
 )
 from report import messages
@@ -87,16 +87,45 @@ class RedmineClient:
 
     # -- low level ---------------------------------------------------------
 
+    def _with_retry(self, attempt_once):
+        """Run one Redmine read, retrying a dropped connection.
+
+        Only `requests.RequestException` is retried - the connection died, the
+        read timed out, the body arrived truncated. An HTTP status is answered
+        by the server and is real data, so it is raised by the caller as a
+        RedmineError, which this loop does not catch. After the last attempt
+        the connection error is raised exactly as before the retry existed.
+        """
+        last: Exception | None = None
+        for attempt in range(REDMINE_RETRY_ATTEMPTS):
+            try:
+                return attempt_once()
+            except requests.RequestException as exc:
+                last = exc
+                if attempt + 1 < REDMINE_RETRY_ATTEMPTS:
+                    wait = REDMINE_RETRY_BACKOFF_SECONDS[
+                        min(attempt, len(REDMINE_RETRY_BACKOFF_SECONDS) - 1)
+                    ]
+                    print(
+                        messages.REDMINE_RETRYING.format(
+                            attempt=attempt + 1,
+                            total=REDMINE_RETRY_ATTEMPTS,
+                            wait=wait,
+                        ),
+                        flush=True,
+                    )
+                    time.sleep(wait)
+        raise RedmineError(
+            messages.redact(
+                messages.CONNECTION_ERROR.format(system="Redmine", detail=last)
+            )
+        ) from last
+
     def _get(self, path: str, params: dict | None = None) -> dict:
         url = f"{self._base_url}{path}"
-        try:
-            response = self._session.get(url, params=params, timeout=self._timeout)
-        except requests.RequestException as exc:
-            raise RedmineError(
-                messages.redact(
-                    messages.CONNECTION_ERROR.format(system="Redmine", detail=exc)
-                )
-            ) from exc
+        response = self._with_retry(
+            lambda: self._session.get(url, params=params, timeout=self._timeout)
+        )
 
         if response.status_code >= 400:
             raise RedmineError(
@@ -244,28 +273,10 @@ class RedmineClient:
         target = Path(dest_path)
         target.parent.mkdir(parents=True, exist_ok=True)
 
-        last: Exception | None = None
-        for attempt in range(DOWNLOAD_RETRY_ATTEMPTS):
-            try:
-                return self._download_once(content_url, target)
-            except requests.RequestException as exc:
-                # Connection-level failure only. The status-code branch below
-                # raises RedmineError, which is deliberately NOT caught here:
-                # a 404 means the file is gone from Redmine's disk, and three
-                # attempts at a missing file buy nothing.
-                last = exc
-                if attempt + 1 < DOWNLOAD_RETRY_ATTEMPTS:
-                    time.sleep(
-                        DOWNLOAD_RETRY_BACKOFF_SECONDS[
-                            min(attempt, len(DOWNLOAD_RETRY_BACKOFF_SECONDS) - 1)
-                        ]
-                    )
-
-        raise RedmineError(
-            messages.redact(
-                messages.CONNECTION_ERROR.format(system="Redmine", detail=last)
-            )
-        ) from last
+        # Connection-level failures only. The status-code branch in
+        # _download_once raises RedmineError, which _with_retry deliberately
+        # does NOT catch: a 404 means the file is gone from Redmine's disk.
+        return self._with_retry(lambda: self._download_once(content_url, target))
 
     def _download_once(self, content_url: str, target: Path) -> int:
         """One attempt.

@@ -13,6 +13,7 @@ exceptions.
 from __future__ import annotations
 
 import json
+import time
 from pathlib import Path
 from typing import Any
 
@@ -41,10 +42,14 @@ from config.settings import (
     ITEMTYPE_DOCUMENT_ITEM,
     ITEMTYPE_FATURAMENTO,
     ITEMTYPE_NOTEPAD,
+    MARKER_SOURCES,
     NOTE_MARKER_PREFIX,
     SEARCH_FETCH_RANGE,
 )
 from report import messages
+
+# Pause before the single re-read of a container row filled through its host.
+FILL_READBACK_PAUSE_SECONDS = 3
 
 OK_STATUS_CODES = frozenset({200, 201, 206, 207})
 
@@ -58,6 +63,20 @@ def _has_exact_marker(comment: Any, marker: str) -> bool:
     if not comment:
         return False
     return any(line.strip() == marker for line in str(comment).splitlines())
+
+
+def _row_holds(row: dict, values: dict) -> bool:
+    """Does a container row already carry every planned value?
+
+    Compared as stripped text: GLPI answers dropdown ids as ints, text as
+    str, and an unset column as None or "". A planned value the row lacks -
+    or holds differently - means the row still needs writing.
+    """
+    for column, value in values.items():
+        have = row.get(column)
+        if str("" if have is None else have).strip() != str("" if value is None else value).strip():
+            return False
+    return True
 
 
 def _error_code(payload: Any) -> str | None:
@@ -91,6 +110,9 @@ class GlpiClient:
         self._document_types: set[str] | None = None
         # Entity tree, loaded once at preflight: {normalised completename: id}.
         self._entity_cache: dict[str, int] | None = None
+        # True once the session was widened to the whole entity tree, so a
+        # renewed session is widened again before anything else reads.
+        self._entity_root = False
 
     # -- session -----------------------------------------------------------
 
@@ -149,6 +171,7 @@ class GlpiClient:
         json_body: dict | None = None,
         headers: dict | None = None,
         authenticated: bool = True,
+        _renewed: bool = False,
     ) -> Any:
         url = f"{self._base_url}{path}"
         request_headers = dict(headers or {})
@@ -177,6 +200,20 @@ class GlpiClient:
             payload = None
 
         code = _error_code(payload)
+        if code == "ERROR_SESSION_TOKEN_INVALID" and authenticated and not _renewed:
+            # 2026-11-21: the final dashboard scan ran for hours, the session
+            # expired, and 1643 projects answered 401. Renew once and repeat.
+            # The entity widening is part of the session, not of the client:
+            # a renewed session that skipped it would make every marker search
+            # blind to other entities - dedup failing silently - so it is
+            # re-applied before the original request is retried.
+            self.init_session()
+            if self._entity_root:
+                self.set_active_entity_root()
+            return self._request(
+                method, path, params=params, json_body=json_body,
+                headers=headers, authenticated=True, _renewed=True,
+            )
         if code == "ERROR_RIGHT_MISSING":
             raise GlpiRightMissingError(messages.redact(str(payload)))
         if code == "ERROR_ITEMTYPE_NOT_FOUND":
@@ -324,6 +361,7 @@ class GlpiClient:
             "/changeActiveEntities",
             json_body={"entities_id": 0, "is_recursive": True},
         )
+        self._entity_root = True
 
     def load_entities(self) -> dict[str, int]:
         """The whole entity tree, cached as {normalised completename: id}.
@@ -451,14 +489,27 @@ class GlpiClient:
         12400-12409: on a container-15 table growing towards 5627 rows the
         exact row can sit outside that 15-row window, check_already_migrated
         returns None and the project is migrated a second time.
+
+        Searches every container in MARKER_SOURCES - the current one and the
+        inactive container 17 that holds the markers of projects migrated
+        before 2026-11-12. Each returned row is a copy carrying
+        `_marker_itemtype`, so a caller that deletes it (reset_migration.py)
+        deletes it from the container it actually came from.
         """
         wanted = str(int(issue_id))
-        rows = self._search(
-            ITEMTYPE_ADDITIONAL_FIELDS,
-            {"searchText[rdmfield]": wanted},
-            full_range=True,
-        )
-        return [row for row in rows if str(row.get("rdmfield", "")).strip() == wanted]
+        found: list[dict] = []
+        for itemtype, column in MARKER_SOURCES:
+            rows = self._search(
+                itemtype,
+                {f"searchText[{column}]": wanted},
+                full_range=True,
+            )
+            found.extend(
+                {**row, "_marker_itemtype": itemtype}
+                for row in rows
+                if str(row.get(column, "")).strip() == wanted
+            )
+        return found
 
     def _search(self, itemtype: str, params: dict, full_range: bool = False) -> list[dict]:
         """GLPI list search. `full_range` lifts the server's default page size.
@@ -785,7 +836,14 @@ class GlpiClient:
         host, so "already migrated" can only ever mean "already on this item" -
         there is no orphan case to search the whole instance for.
         """
-        marker = f"{NOTE_MARKER_PREFIX}{int(journal_id)}"
+        return self.find_notepad_with_marker(
+            itemtype, items_id, f"{NOTE_MARKER_PREFIX}{int(journal_id)}"
+        )
+
+    def find_notepad_with_marker(
+        self, itemtype: str, items_id: int, marker: str
+    ) -> dict | None:
+        """The Notepad row on this item whose content has `marker` as a line."""
         for row in self.notepad_rows(itemtype, items_id):
             if _has_exact_marker(row.get("content"), marker):
                 return row
@@ -859,13 +917,77 @@ class GlpiClient:
         body["id"] = int(row_id)
         self._request("PUT", f"/{itemtype}/{int(row_id)}", json_body={"input": body})
 
-    def write_additional_fields_row(self, project_id: int, values: dict) -> int:
-        """Container 15 - one row per project (spec 6.1).
+    def fill_container_via_host(
+        self,
+        host_itemtype: str,
+        host_id: int,
+        container_id: int,
+        container_itemtype: str,
+        values: dict,
+    ) -> int:
+        """Fill the container row the plugin created, the way GLPI's form does.
 
-        Mandatory sequence: after POST /Project, check whether the plugin
-        already created the row itself; update it if so, insert it if not. Both
-        branches are required - the plugin behaves differently across versions.
+        Measured 2026-11-18 on production. A direct `PUT` on a "tab"
+        container's row is refused ("Você não tem permissão") even though the
+        plugin's per-container right for Super-Admin is 4 - the highest value
+        the plugin's own profile screen ever stores (382 rows read: only 0, 1
+        and 4 exist). What works is what the UI does: update the HOST item with
+        the container fields plus `c_id`, and the plugin's update hook writes
+        the row. Proven on ProjectTask 14094: `PUT /ProjectTask/14094` with
+        `c_id: 18` filled all 11 Faturamento values of row 78, created no
+        second row, and left container 15 untouched. It rides on the host
+        item's own right (`project` / `projecttask` = 1151).
+
+        The answer to that PUT is `{"<id>": true}` whatever the plugin did, so
+        the row is READ BACK and compared; a row that still lacks a planned
+        value raises GlpiError, which apply turns into its usual degradation.
         """
+        body = dict(values)
+        body.update({"id": int(host_id), "c_id": int(container_id)})
+        self._request(
+            "PUT", f"/{host_itemtype}/{int(host_id)}", json_body={"input": body}
+        )
+        rows = self.get_container_rows(container_itemtype, host_id)
+        if not rows or not _row_holds(rows[0], values):
+            # One re-read before calling it a failure. 2026-11-20, RDM 3594 ->
+            # task 17582: the read-back missed the row once, under load, and
+            # the same write succeeded unchanged on a retry minutes later.
+            time.sleep(FILL_READBACK_PAUSE_SECONDS)
+            rows = self.get_container_rows(container_itemtype, host_id)
+        if not rows or not _row_holds(rows[0], values):
+            missing = sorted(
+                k for k, v in values.items()
+                if not rows or str(rows[0].get(k) if rows[0].get(k) is not None else "").strip()
+                != str(v if v is not None else "").strip()
+            )
+            raise GlpiError(
+                f"PUT /{host_itemtype}/{int(host_id)} (c_id {container_id}) foi aceito, "
+                f"mas a linha do container não recebeu: {', '.join(missing)}"
+            )
+        return int(rows[0]["id"])
+
+    def write_additional_fields_row(self, project_id: int, values: dict) -> int:
+        """The project container row - one per project (spec 6.1).
+
+        After POST /Project the plugin has normally created the row itself,
+        filled from the POST input (project_create_payload sends every
+        container value). Three cases:
+
+        - the row already holds every planned value: nothing to write. This is
+          the normal case on container 23 since 2026-11-18;
+        - the row exists but lacks something: fill it through the Project with
+          `c_id` (see fill_container_via_host - a direct PUT on the row is
+          refused on production);
+        - no row: POST one.
+        """
+        existing = self.get_container_rows(ITEMTYPE_ADDITIONAL_FIELDS, project_id)
+        if existing:
+            if _row_holds(existing[0], values):
+                return int(existing[0]["id"])
+            return self.fill_container_via_host(
+                "Project", project_id, CONTAINER_ID_ADDITIONAL_FIELDS,
+                ITEMTYPE_ADDITIONAL_FIELDS, values,
+            )
         payload = dict(values)
         payload.update(
             {
@@ -874,25 +996,43 @@ class GlpiClient:
                 "plugin_fields_containers_id": CONTAINER_ID_ADDITIONAL_FIELDS,
             }
         )
-        existing = self.get_container_rows(ITEMTYPE_ADDITIONAL_FIELDS, project_id)
-        if existing:
-            row_id = int(existing[0]["id"])
-            self.update_container_row(ITEMTYPE_ADDITIONAL_FIELDS, row_id, payload)
-            return row_id
         return self.create_container_row(ITEMTYPE_ADDITIONAL_FIELDS, payload)
 
     def create_faturamento_row(self, task_id: int, values: dict) -> int:
-        """Container 26 - "tab" type, attached to a ProjectTask.
+        """The Faturamento tab row - "tab" type, one per Faturamento task.
 
-        CHANGED 2026-08-06: rows used to hang off the Project (container 25).
-        They now hang off the Faturamento task, one row per task.
+        CHANGED 2026-11-18 (RDM 20438 -> task 14094): on production the plugin
+        creates an EMPTY row itself when the ProjectTask is added (row 78;
+        container 15 got one too). A second POST for the same task is refused
+        with the misleading "Você não tem permissão", and so is a direct PUT on
+        the row; the row is filled through the task with `c_id` instead (see
+        fill_container_via_host). The POST branch stays for an instance whose
+        plugin does not pre-create rows.
 
-        A "tab" container row is written straight to the container itemtype,
-        which never reaches the plugin's validateValues() - verified in plugin
-        source 1.24.3. Container 26's five mandatory flags therefore do not
-        refuse this write; a missing value only leaves the row incomplete, and
-        the dry-run report says so.
+        A "tab" container's mandatory flags never refuse this write (plugin
+        source 1.24.3); a missing value only leaves the row incomplete, and the
+        dry-run report says so.
         """
+        existing = self.get_container_rows(ITEMTYPE_FATURAMENTO, task_id)
+        if existing and _row_holds(existing[0], values):
+            return int(existing[0]["id"])
+        # Through the host FIRST, row or no row. Measured 2026-11-20: overnight
+        # the plugin stopped pre-creating the empty row for new ProjectTasks
+        # (every task after 17084, ours and other users' alike), so the code
+        # fell through to the POST below and production refused all 61
+        # Faturamento rows of the resumed batch 7. The same PUT /ProjectTask
+        # with `c_id` CREATES the row when there is none - proven on task
+        # 17147 -> row 3069, all 11 values - exactly as the GLPI form does.
+        # fill_container_via_host reads the row back, so a PUT that did
+        # nothing still raises; only then is the POST tried.
+        try:
+            return self.fill_container_via_host(
+                "ProjectTask", task_id, CONTAINER_ID_FATURAMENTO,
+                ITEMTYPE_FATURAMENTO, values,
+            )
+        except GlpiError:
+            if existing:
+                raise
         payload = dict(values)
         payload.update(
             {

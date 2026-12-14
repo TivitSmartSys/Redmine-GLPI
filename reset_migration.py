@@ -65,6 +65,9 @@ class Marker:
     row_id: int
     project_id: int | None
     state: str
+    # The container the row lives in: the current one, or the inactive
+    # container 17 that holds pre-2026-11-12 markers. Deletion must target it.
+    itemtype: str = ITEMTYPE_ADDITIONAL_FIELDS
 
     @property
     def deletable(self) -> bool:
@@ -154,33 +157,37 @@ def _journal_ids(issue: dict) -> list[int]:
 def classify_marker(glpi: GlpiClient, row: dict) -> Marker:
     """Decide whether a container-15 row is still backed by a live project."""
     row_id = int(row.get("id") or 0)
+    itemtype = row.get("_marker_itemtype") or ITEMTYPE_ADDITIONAL_FIELDS
     try:
         project_id = int(row.get("items_id") or 0)
     except (TypeError, ValueError):
         project_id = 0
 
     if not project_id:
-        return Marker(row_id=row_id, project_id=None, state=ORPHAN)
+        return Marker(row_id=row_id, project_id=None, state=ORPHAN, itemtype=itemtype)
 
     project = glpi.get_item("Project", project_id)
     if project is None:
-        return Marker(row_id=row_id, project_id=project_id, state=ORPHAN)
+        return Marker(row_id=row_id, project_id=project_id, state=ORPHAN, itemtype=itemtype)
     if str(project.get("is_deleted") or "0") not in ("0", "False"):
-        return Marker(row_id=row_id, project_id=project_id, state=TRASHED)
-    return Marker(row_id=row_id, project_id=project_id, state=ACTIVE)
+        return Marker(row_id=row_id, project_id=project_id, state=TRASHED, itemtype=itemtype)
+    return Marker(row_id=row_id, project_id=project_id, state=ACTIVE, itemtype=itemtype)
 
 
 def describe_marker(marker: Marker) -> str:
     if marker.state == ORPHAN:
         return messages.RESET_MARKER_ORPHAN.format(
-            row_id=marker.row_id, project_id=marker.project_id
+            row_id=marker.row_id, project_id=marker.project_id,
+            itemtype=marker.itemtype,
         )
     if marker.state == TRASHED:
         return messages.RESET_MARKER_TRASHED.format(
-            row_id=marker.row_id, project_id=marker.project_id
+            row_id=marker.row_id, project_id=marker.project_id,
+            itemtype=marker.itemtype,
         )
     return messages.RESET_MARKER_ACTIVE.format(
-        row_id=marker.row_id, project_id=marker.project_id
+        row_id=marker.row_id, project_id=marker.project_id,
+        itemtype=marker.itemtype,
     )
 
 
@@ -316,7 +323,7 @@ def main(argv: list[str] | None = None) -> int:
             # migration still refused, with nothing left to explain why.
             for marker in deletable:
                 try:
-                    glpi.delete_item(ITEMTYPE_ADDITIONAL_FIELDS, marker.row_id)
+                    glpi.delete_item(marker.itemtype, marker.row_id)
                 except ApiError as exc:
                     print(
                         messages.RESET_MARKER_DELETE_FAILED.format(
@@ -327,7 +334,7 @@ def main(argv: list[str] | None = None) -> int:
                     return EXIT_FAILED
                 print(
                     messages.RESET_MARKER_DELETED.format(
-                        itemtype=ITEMTYPE_ADDITIONAL_FIELDS, row_id=marker.row_id
+                        itemtype=marker.itemtype, row_id=marker.row_id
                     )
                 )
 

@@ -169,7 +169,20 @@ def _register_routes(app: Flask) -> None:
         snapshot = _snapshot()
         if snapshot is None:
             return Response(_STATUS_EMPTY_PAGE, mimetype="text/html")
-        page = status_tool.render_html(snapshot.rows, snapshot.totals())
+        # Failures and unmigrated files are read at request time, not from the
+        # cache: both come from the local ledger and report files, cost no
+        # GLPI call, and a batch that just finished must show up without a
+        # 45-minute rescan.
+        findings = status_tool.collect_findings(
+            app.config["DB_PATH"],
+            app.config["REPORTS_DIR"],
+            {row.redmine_id for row in snapshot.rows},
+        )
+        settings = app.config["SETTINGS"]
+        page = status_tool.render_html(
+            snapshot.rows, snapshot.totals(), findings,
+            links=status_tool.page_links(settings.glpi_url, settings.redmine_url),
+        )
         return Response(page, mimetype="text/html")
 
     @app.get("/api/status/meta")
@@ -467,7 +480,7 @@ def _register_routes(app: Flask) -> None:
                 # The numbers that decide where data lands and what gets cut.
                 # Every one of them has moved at least once (the entity default
                 # in 2026-08-12, the UTC offset in 2026-08-27, the document
-                # ceiling from 50 to 10 MB when .env moved to production), and
+                # ceiling from 50 to 10 MB when .env moved to production, then 25), and
                 # none of them was visible anywhere in the panel.
                 "constants": {
                     "default_entity_id": config.DEFAULT_ENTITY_ID,

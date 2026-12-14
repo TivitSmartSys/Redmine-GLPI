@@ -108,12 +108,70 @@ def test_a_404_is_not_retried(tmp_path):
 
 
 def test_every_attempt_failing_still_raises(tmp_path):
-    client = client_with([requests.ConnectionError("boom")] * 3)
+    client = client_with([requests.ConnectionError("boom")] * 4)
 
     with pytest.raises(RedmineError):
         client.download_attachment("http://x/1", tmp_path / "f.xlsx")
 
-    assert len(client.calls) == 3, "three attempts, then report it as before"
+    assert len(client.calls) == 4, (
+        "the original attempt plus three retries (manager, 2026-11-19), "
+        "then report it as before"
+    )
+
+
+# -- every Redmine read, not only downloads (2026-11-19) ---------------------
+#
+# Telecom batch 3 lost RDM 17525 whole: the connection dropped while the issue
+# itself was being read, a path that had no retry at all.
+
+
+class FakeJsonResponse:
+    def __init__(self, status_code=200, payload=None):
+        self.status_code = status_code
+        self.text = "erro" if status_code >= 400 else ""
+        self._payload = payload if payload is not None else {"issue": {"id": 1}}
+
+    def json(self):
+        return self._payload
+
+
+def api_client_with(responses):
+    client = client_with(responses)
+    client._base_url = "http://redmine"
+    return client
+
+
+def test_an_issue_read_survives_a_dropped_connection():
+    client = api_client_with(
+        [
+            requests.ConnectionError("Remote end closed connection"),
+            requests.ConnectionError("Remote end closed connection"),
+            FakeJsonResponse(payload={"issue": {"id": 17525}}),
+        ]
+    )
+
+    assert client._get("/issues/17525.json") == {"issue": {"id": 17525}}
+    assert len(client.calls) == 3
+
+
+def test_an_issue_read_gives_up_after_three_retries(no_real_sleeping):
+    client = api_client_with([requests.ConnectionError("boom")] * 4)
+
+    with pytest.raises(RedmineError):
+        client._get("/issues/17525.json")
+
+    assert len(client.calls) == 4
+    assert no_real_sleeping == [5, 15, 30], "long enough to outlast a short outage"
+
+
+def test_an_http_status_on_an_issue_read_is_not_retried():
+    """A 403 (RDM 18575) or a 404 is the server's answer, not a hiccup."""
+    client = api_client_with([FakeJsonResponse(status_code=403)])
+
+    with pytest.raises(RedmineError):
+        client._get("/issues/18575.json")
+
+    assert len(client.calls) == 1
 
 
 def test_a_retry_does_not_append_to_a_half_written_file(tmp_path):

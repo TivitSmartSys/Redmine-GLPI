@@ -20,18 +20,46 @@ PROJECT_ROOT = CONFIG_DIR.parent
 # GLPI plugin containers (verified via API, spec sections 6.1 and 6.5)
 # ---------------------------------------------------------------------------
 
-# Container 17 - "camposadicionaisprojeto", type "dom", one row per Project.
+# Container 23 - "adicionalprojetosenel" ("Projetos Enel"), type "tab", one row
+# per Project.
 #
-# CHANGED 2026-09-03, when .env moved to the PRODUCTION instance
-# (smartsystemsitsm). The TEST instance numbered this container 15; production
-# numbers it 17, and its own id 15 is "adicionaltarefamp" (ProjectTask) while 16
-# is "adicionalsolucao" (ITILSolution) - both unrelated, so the old constants
-# read real rows of the wrong container rather than failing loudly.
-# Re-measured live 2026-09-03: 22 fields, every one is_active 1 and mandatory 0.
-# The itemtype string is unchanged, because it is built from the container NAME,
-# which happens to match; GLPI resolves it case-insensitively either way.
-CONTAINER_ID_ADDITIONAL_FIELDS = 17
-ITEMTYPE_ADDITIONAL_FIELDS = "PluginFieldsProjectcamposadicionaisprojeto"
+# CHANGED 2026-11-12 (measured live on production the same day). The admin
+# created this NEW container and deactivated container 17
+# "camposadicionaisprojeto" (type "dom"), which every project migrated until
+# then was written to. Container 23 has the same 22 fields; because a field
+# name must be unique across the plugin, every non-dropdown field got the
+# `two` suffix (`rdmfieldtwo`, `valordoprojetofieldtwo`, ...). Dropdown fields
+# kept their names and therefore share container 17's dictionaries. All 22
+# read is_active 1, mandatory 0.
+#
+# Being "tab" rather than "dom" matters in one place: the plugin validates a
+# "dom" container inside POST /Project, a "tab" one never - so a mandatory flag
+# here cannot refuse the project the way it could on container 17. The row is
+# written by write_additional_fields_row either way (create-or-update).
+#
+# History: TEST numbered the project container 15, production 17 until this
+# date; production's own 15 is "adicionaltarefamp" and 16 "adicionalsolucao".
+CONTAINER_ID_ADDITIONAL_FIELDS = 23
+ITEMTYPE_ADDITIONAL_FIELDS = "PluginFieldsProjectadicionalprojetosenel"
+
+# The dedup marker column on the project container (spec 9.1). Must match the
+# `column:` fed by `issue_id` in mapping.yml's container15 section - pinned by
+# tests/test_marker_column.py.
+MARKER_COLUMN = "rdmfieldtwo"
+
+# Container 17, inactive since 2026-11-12 but still holding the markers of
+# every project migrated before then - 11 rows measured that day (GLPI 484,
+# 945, 1032-1038, 1041, 1043). It is READ by every marker lookup and never
+# written again. Dropping it from the lookups would make dedup blind to those
+# 11 projects and the next batch would migrate each of them a second time.
+LEGACY_ITEMTYPE_ADDITIONAL_FIELDS = "PluginFieldsProjectcamposadicionaisprojeto"
+LEGACY_MARKER_COLUMN = "rdmfield"
+
+# Every (container itemtype, marker column) a marker may live in, current first.
+MARKER_SOURCES: tuple[tuple[str, str], ...] = (
+    (ITEMTYPE_ADDITIONAL_FIELDS, MARKER_COLUMN),
+    (LEGACY_ITEMTYPE_ADDITIONAL_FIELDS, LEGACY_MARKER_COLUMN),
+)
 
 # Container 26 - "faturamento", type "tab", attached to ProjectTask.
 #
@@ -58,11 +86,14 @@ ITEMTYPE_FATURAMENTO = "PluginFieldsProjecttaskabadefaturamento"
 # be skipped anyway. Recorded here because it is a "dom" container: the moment
 # any of its fields is flagged mandatory, POST /ProjectTask starts failing the
 # same way POST /Project did, and the fix is the one in main.project_create_payload.
-# On PRODUCTION there is no counterpart worth naming: id 15 "adicionaltarefamp"
-# is the only "dom" container on ProjectTask and it belongs to a different
-# workflow (manutenção preventiva). Left at the test value because nothing reads
-# this constant - it is documentation of a container we deliberately never write.
-CONTAINER_ID_TASK_ADDITIONAL_FIELDS = 16
+# PRODUCTION, re-measured 2026-11-12: the counterpart is id 15
+# "adicionaltarefamp", the only "dom" container on ProjectTask, carrying the
+# same `prioridadefield` and `tipodesitefield` the test container had (plus a
+# Location dropdown). All three read mandatory 0, so POST /ProjectTask is safe
+# today. Production's own id 16 is "adicionalsolucao" on ITILSolution -
+# unrelated - which is what this constant used to name. Only the Configuração
+# tab reads it ("Container tarefas (nunca gravado)"); nothing writes to it.
+CONTAINER_ID_TASK_ADDITIONAL_FIELDS = 15
 
 # ---------------------------------------------------------------------------
 # GLPI profile rights - the bit values are GLPI core constants (inc/define.php:
@@ -194,10 +225,12 @@ TRACKER_TO_PROJECTTASKTYPE = {
 # highlight them before we attempt any write.
 # ---------------------------------------------------------------------------
 MANDATORY_CONTAINER15_COLUMNS = (
-    "valordoprojetofield",
-    # PRODUCTION spelling, 2026-09-03: the project container's field is
-    # `responsvelclientefield`; the `two` suffix belongs to the test instance.
-    "responsvelclientefield",
+    # Container 23 spelling (since 2026-11-12): non-dropdown columns carry the
+    # `two` suffix, dropdown columns kept their names. Container 23 is "tab",
+    # so these flags can no longer refuse POST /Project - the tuple only drives
+    # the report now.
+    "valordoprojetofieldtwo",
+    "responsvelclientefieldtwo",
     "plugin_fields_gestofielddropdowns_id",
     "plugin_fields_despesafielddropdowns_id",
     "plugin_fields_complexidadefielddropdowns_id",
@@ -374,7 +407,12 @@ GLPI_RIGHT_CREATE = 4
 # document_max_size = 10 (MB), not the 50 of the test instance - and NOT the 20
 # the admin reported as raised. Whatever was changed, the API still reads 10, so
 # any attachment over 10 MB is refused by GLPI itself before PHP ever sees it.
-DOCUMENT_MAX_SIZE_MB = 10
+# RE-MEASURED 2026-11-12 on PRODUCTION: getGlpiConfig now answers 25. Left at
+# 10, every file between 10 and 25 MB would have been skipped as TOO_BIG
+# without an upload attempt, although GLPI accepts it. PHP's post_max_size is
+# still unmeasured on production; a file it refuses comes back FAILED_UPLOAD
+# and is listed on the Progresso tab among the files not migrated.
+DOCUMENT_MAX_SIZE_MB = 25
 DOCUMENT_MAX_SIZE_BYTES = DOCUMENT_MAX_SIZE_MB * 1024 * 1024
 
 # Deduplication marker for documents, written into Document.comment.
@@ -402,6 +440,13 @@ DOCUMENT_TYPE_FETCH_RANGE = "0-999"
 # exists somewhere in GLPI" - which is all the dedup needs.
 NOTE_MARKER_PREFIX = "rdmnote:"
 
+# Marker of the pointer note a root gets when one of its Faturamentos already
+# belongs to ANOTHER root's project (decision of 2026-11-20, option 2). Same
+# rules as rdmnote: first line on its own, scoped to the host item. Keyed by
+# the Faturamento's issue id, so one root carries at most one pointer per
+# invoice however often it is re-run.
+SHARED_FATURAMENTO_MARKER_PREFIX = "rdmshared:"
+
 # GLPI answers a list GET with only the first 15 rows unless a range is given.
 # Measured 2026-08-10 against project 1277: it has 19 linked documents and the
 # read-back reported 15. Anything that must see EVERY row of a search - the
@@ -414,19 +459,25 @@ SEARCH_FETCH_RANGE = "0-999"
 DEFAULT_DB_PATH = PROJECT_ROOT / "migration.db"
 HTTP_TIMEOUT_SECONDS = 60
 
-# Retentativas do DOWNLOAD de anexos do Redmine, e só dele.
+# Retentativas de TODA leitura do Redmine: issues, árvores e downloads.
 #
 # Medido em 2026-08-31, no lote HYDRO: RDM 19314 perdeu um anexo de 48 KB para
 # um RemoteDisconnected, e o mesmo arquivo baixou na primeira tentativa poucos
-# minutos depois. Uma queda em cerca de 550 downloads. Telecom tem trinta vezes
-# esse volume, então sem retentativa algumas dezenas de arquivos perfeitamente
-# bons iriam para a lista de envio manual porque a rede piscou.
+# minutos depois. Uma queda em cerca de 550 downloads.
+#
+# Ampliado em 2026-11-19, por instrução do gerente ("quando o Redmine cair,
+# tente de novo, no máximo 3 vezes"), depois do lote Telecom 3: RDM 17525
+# falhou INTEIRO porque a queda veio durante a leitura da issue - caminho que
+# não tinha retentativa nenhuma - e o anexo de RDM 17536 esgotou as 3
+# tentativas antigas em 7 s. Agora: a tentativa original + até 3 novas, com
+# pausas de 5, 15 e 30 s (50 s no total), longas o bastante para atravessar
+# uma queda curta do servidor.
 #
 # Vale SOMENTE para falha de conexão. Um status HTTP - 404 em especial - não é
 # repetido: significa que o Redmine não tem mais o arquivo em disco, que é dado
 # real (visto nos 77 anexos de RDM 1240), e repetir só deixa a execução lenta.
-DOWNLOAD_RETRY_ATTEMPTS = 3
-DOWNLOAD_RETRY_BACKOFF_SECONDS = (2, 5)
+REDMINE_RETRY_ATTEMPTS = 4  # 1 tentativa + 3 retentativas
+REDMINE_RETRY_BACKOFF_SECONDS = (5, 15, 30)
 
 # Range used when pulling a whole dropdown dictionary in one call (spec 6.3).
 DROPDOWN_FETCH_RANGE = "0-999"

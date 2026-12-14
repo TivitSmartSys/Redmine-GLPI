@@ -123,3 +123,40 @@ def test_a_populated_store_hit_still_writes_the_container15_row():
 
     assert glpi.project_posts == 0
     assert glpi.container15_writes == 1
+
+
+def test_a_post_that_landed_without_an_answer_is_recovered_by_marker(monkeypatch):
+    """2026-11-20, RDM 2443 -> project 5630: created WITH its marker, then the
+    network dropped. Step 1 must carry on with it, not leave an empty shell."""
+    from clients.errors import GlpiError
+
+    class DroppedGlpi(CountingGlpi):
+        def create_project(self, _payload):
+            self.project_posts += 1
+            raise GlpiError("Falha de conexão com GLPI: RemoteDisconnected")
+
+        def find_by_rdmfield(self, issue_id):
+            return [{"items_id": 5630}]
+
+    glpi, store = DroppedGlpi(), RecordingStore()
+    main.apply_plan(glpi, minimal_plan(2443), store, redmine=None)
+
+    assert glpi.project_posts == 1, "no second POST"
+    assert (2443, 5630, "Project") in store.records
+
+
+def test_a_failed_post_with_no_project_behind_it_still_fails(monkeypatch):
+    import pytest
+    from clients.errors import GlpiError
+
+    monkeypatch.setattr(main, "PROJECT_RECOVERY_PAUSE_SECONDS", 0)
+
+    class RefusedGlpi(CountingGlpi):
+        def create_project(self, _payload):
+            raise GlpiError("ERROR_GLPI_ADD")
+
+        def find_by_rdmfield(self, issue_id):
+            return []
+
+    with pytest.raises(GlpiError):
+        main.apply_plan(RefusedGlpi(), minimal_plan(2443), RecordingStore(), redmine=None)

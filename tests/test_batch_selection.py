@@ -106,10 +106,10 @@ def issue(iid, tracker=14, parent=None, project=None):
 
 def test_markers_are_read_in_one_bulk_pass_and_only_numeric_ones_count():
     glpi = MarkerGlpi([
-        {"items_id": 100, "rdmfield": "17343"},
-        {"items_id": 101, "rdmfield": "RDM123"},
-        {"items_id": 102, "rdmfield": ""},
-        {"items_id": 103, "rdmfield": "  20438  "},
+        {"items_id": 100, "rdmfieldtwo": "17343"},
+        {"items_id": 101, "rdmfieldtwo": "RDM123"},
+        {"items_id": 102, "rdmfieldtwo": ""},
+        {"items_id": 103, "rdmfieldtwo": "  20438  "},
     ])
 
     assert migrated_markers(glpi) == {17343, 20438}
@@ -124,7 +124,7 @@ def test_candidates_are_parentless_roots_of_that_tracker_only():
 
 
 def test_pending_subtracts_the_markers():
-    glpi = MarkerGlpi([{"items_id": 100, "rdmfield": "3"}])
+    glpi = MarkerGlpi([{"items_id": 100, "rdmfieldtwo": "3"}])
     redmine = FakeRedmine([issue(1), issue(2), issue(3)])
 
     assert pending_roots(glpi, redmine, 14) == [1, 2]
@@ -155,8 +155,8 @@ def test_limit_zero_selects_nothing_rather_than_everything():
 
 def test_limit_slices_after_the_subtraction_not_before():
     """Slicing first would drop pending roots to make room for migrated ones."""
-    glpi = MarkerGlpi([{"items_id": 100, "rdmfield": "1"},
-                       {"items_id": 101, "rdmfield": "2"}])
+    glpi = MarkerGlpi([{"items_id": 100, "rdmfieldtwo": "1"},
+                       {"items_id": 101, "rdmfieldtwo": "2"}])
     redmine = FakeRedmine([issue(1), issue(2), issue(3), issue(4)])
 
     # 1 and 2 are already migrated; the first two PENDING roots are 3 and 4.
@@ -198,3 +198,23 @@ def test_pending_roots_passes_project_id_through():
 
     assert redmine.calls == [(14, "projetos-telecom")]
     assert result == [1]
+
+
+# --- --issues: an operator-chosen subset of the pending queue (2026-11-18) ----
+
+def test_select_issues_keeps_redmine_order_and_splits_the_rest():
+    from batch.selection import select_issues
+
+    queue, already, not_roots = select_issues(
+        pending=[300, 200, 100], wanted=[100, 300, 555, 20589], migrated={20589}
+    )
+    assert queue == [300, 100]          # Redmine's order, not the operator's
+    assert already == [20589]           # migrated: reported, not queued
+    assert not_roots == [555]           # a child / other project: refused
+
+
+def test_select_issues_never_queues_what_is_not_pending():
+    from batch.selection import select_issues
+
+    queue, _, not_roots = select_issues(pending=[1], wanted=[2], migrated=set())
+    assert queue == [] and not_roots == [2]

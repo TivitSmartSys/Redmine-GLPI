@@ -120,28 +120,30 @@ project_core:
 # ---------------------------------------------------------------------------
 container15:
   # Deduplication marker. Written ALWAYS, even when every other field is empty
-  # (spec 9.1). Note: the marker is `rdmfield`, NOT the inactive `idrdmfield`.
-  - column: rdmfield
+  # (spec 9.1). Note: the marker is `rdmfieldtwo` since 2026-11-12 (was
+  # `rdmfield`), NOT the inactive `idrdmfield`. Must match MARKER_COLUMN in
+  # config/settings.py - every marker reader uses that constant.
+  - column: rdmfieldtwo
     transform: text
     sources: [{from: issue_id}]
 
-  - column: dataderecebimentodatapfield
+  - column: dataderecebimentodatapfieldtwo
     transform: date
     sources: [{from: custom_field, name: "Data de recebimento da TAP"}]
 
-  - column: nmerodopedidoclientefield
+  - column: nmerodopedidoclientefieldtwo
     transform: text
     sources: [{from: custom_field, name: "Número do pedido cliente"}]
 
-  - column: datadesolicitaobaremofield
+  - column: datadesolicitaobaremofieldtwo
     transform: date
     sources: [{from: custom_field, name: "Data de solicitação Baremos"}]
 
-  - column: datadeentregadapropostafield
+  - column: datadeentregadapropostafieldtwo
     transform: date
     sources: [{from: custom_field, name: "Data de entrega da proposta"}]
 
-  - column: datadeaprovaodapropostafield
+  - column: datadeaprovaodapropostafieldtwo
     transform: date
     sources: [{from: custom_field, name: "Data de aprovação da proposta"}]
 
@@ -158,18 +160,19 @@ container15:
 
   # Brazilian number convention ("66.977,45"). GLPI column is text -> copy
   # verbatim, strip() only. Never float().
-  - column: valordoprojetofield
+  - column: valordoprojetofieldtwo
     transform: text
     mandatory: true
     sources: [{from: custom_field, name: "Valor do Projeto"}]
 
-  # PRODUCTION spelling, 2026-09-03: no `two` suffix on this instance.
-  - column: responsvelclientefield
+  # PRODUCTION spelling since 2026-11-12: `two` suffix (it had none from
+  # 2026-09-03 until then). Applies to every non-dropdown column here.
+  - column: responsvelclientefieldtwo
     transform: text
     mandatory: true
     sources: [{from: custom_field, name: "Responsável Cliente"}]
 
-  - column: backlogfield
+  - column: backlogfieldtwo
     transform: yesno
     sources: [{from: custom_field, name: "Backlog"}]
 
@@ -198,9 +201,21 @@ container15:
   # do GLPI". Cliente now reaches GLPI only as the project's entity, via
   # config/entity_map.yml.
 
+  # `fallback` - BUSINESS RULE, 2026-11-18, given by the manager: "se não houver
+  # algo na lista atual, categorizamos o projeto como Outro". GLPI's list was
+  # rebuilt around a new taxonomy (Engenharia / Serviço / Fornecimento and their
+  # combinations) and 17 Redmine values - "Projeto de instalação" alone on 3600
+  # issues - have no place in it. A value that IS in the list is still written
+  # as itself; only a miss becomes "Outro". It is the ONLY entry with a
+  # fallback: rule 2 (never invent a value) still holds everywhere else, and
+  # here the substitute is a named rule, not a guess. The original Redmine
+  # value is never lost silently - it rides in FieldRecord.fallback_from and
+  # the report's "VALORES FORA DA LISTA" block. If "Outro" itself disappears
+  # from the dictionary the field goes back to UNRESOLVED, never to a guess.
   - column: plugin_fields_tipodoprojetofielddropdowns_id
     transform: dropdown
     itemtype: PluginFieldsTipodoprojetofielddropdown
+    fallback: "Outro"
     sources: [{from: custom_field, name: "Tipo do Projeto"}]
 
   - column: plugin_fields_gestofielddropdowns_id
@@ -428,17 +443,12 @@ never_write:
   # bypasses validation entirely. The real cost is that the value becomes
   # invisible in the GLPI form.
   #
-  # rdmfield (field 92) was is_active 0 for part of 2026-08-06 and is active
-  # again as of the same day. Either way it is always written - it is the dedup
-  # marker, and searchText[rdmfield] works regardless of the flag.
-  - column: idrdmfield
-    reason: inactive
-  # responsvelprojetofield (field 94) needs TWO fixes before it can be mapped:
-  # is_active 1 AND a populated PluginFieldsResponsvelprojetofielddropdown. The
-  # dictionary held 0 entries on 2026-08-06, so activating the field alone would
-  # still skip every value under rule 2. Closed decision: leave it here for now.
-  - column: responsvelprojetofield
-    reason: inactive
+  # REMOVED 2026-11-12: `idrdmfield` and `responsvelprojetofield` sat here as
+  # "inactive" columns of the TEST instance's project container. Neither exists
+  # on production - not in container 23, not in the retired 17 - so report
+  # section 6 was telling every reader that a column which is not there is
+  # "inativa no GLPI". Nothing consumed a source for either; dropping them
+  # changes no section-7 count.
   # Status Faturamento carries the same information as the task's core "Estado"
   # (projectstates_id), which glpi_projectstates already covers: ids 12-17 were
   # added by hand on 2026-08-06 precisely for the Faturamento statuses. Writing

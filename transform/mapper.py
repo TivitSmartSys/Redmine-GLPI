@@ -48,6 +48,10 @@ TRUNCATED_DETAIL = (
     "valor cortado para caber na coluna do GLPI: {original} caracteres na "
     "origem, {limit} gravados"
 )
+FALLBACK_DETAIL = (
+    "{value!r} não existe na lista do GLPI — gravado como {fallback!r} "
+    "(regra do responsável, 2026-11-18)"
+)
 
 
 class Outcome(str, Enum):
@@ -73,6 +77,13 @@ class FieldRecord:
     # section-7 arithmetic must not change. The report gives it its own block.
     truncated: bool = False
     original_length: int = 0
+    # The Redmine value was not in the GLPI list and the entry's `fallback`
+    # (mapping.yml) was written instead; this holds the ORIGINAL value. A flag,
+    # not an Outcome, for the same reason as `truncated`: a value did reach
+    # GLPI, so section 7 counts it as WRITTEN, and the report gives the
+    # substitution a block of its own so the original is never lost silently.
+    fallback_from: str = ""
+    fallback_to: str = ""  # the fallback label as mapping.yml names it
     # Which Redmine issue this field came from. Empty means the root issue;
     # set for tasks and Faturamento so a report line is never ambiguous when
     # the same field name appears on several issues (e.g. "Cliente").
@@ -448,7 +459,11 @@ class Mapper:
             )
             return
 
-        value, outcome, detail = self._transform(entry, transform, raw, label)
+        fallback_from = ""
+        if transform == "dropdown":
+            value, outcome, detail, fallback_from = self._dropdown(entry, raw, label)
+        else:
+            value, outcome, detail = self._transform(entry, transform, raw, label)
 
         # A plugin "text" column is a VARCHAR(255). Over the limit, GLPI commits
         # the project and THEN fails on the plugin's own INSERT, leaving a
@@ -484,6 +499,8 @@ class Mapper:
                 mandatory=mandatory,
                 truncated=truncated,
                 original_length=original_length,
+                fallback_from=fallback_from,
+                fallback_to=str(entry.get("fallback") or "") if fallback_from else "",
             )
         )
 
@@ -572,15 +589,46 @@ class Mapper:
             return resolved, Outcome.WRITTEN, ""
 
         if transform == "dropdown":
-            itemtype = entry["itemtype"]
-            resolved = self._dropdowns.resolve(itemtype, label, raw)
-            if resolved is None:
-                empty = self._dropdowns.dictionary_is_empty(itemtype)
-                reason = "dicionário vazio no GLPI" if empty else "valor ausente no dicionário do GLPI"
-                return None, Outcome.UNRESOLVED, f"{raw!r} — {reason}"
-            return resolved, Outcome.WRITTEN, ""
+            return self._dropdown(entry, raw, label)[:3]
 
         return raw, Outcome.WRITTEN, ""
+
+    def _dropdown(
+        self, entry: dict, raw: str, label: str
+    ) -> tuple[Any, Outcome, str, str]:
+        """Dictionary lookup, plus the entry's `fallback` on a miss.
+
+        The fourth element is the original Redmine value when the fallback was
+        written, "" otherwise. A fallback is a named business rule on one
+        mapping entry (see `fallback` in mapping.yml), never a default: an
+        entry without one keeps the closed policy - a miss is UNRESOLVED.
+        """
+        itemtype = entry["itemtype"]
+        resolved = self._dropdowns.resolve(itemtype, label, raw)
+        if resolved is not None:
+            return resolved, Outcome.WRITTEN, "", ""
+
+        fallback = str(entry.get("fallback") or "").strip()
+        if fallback:
+            substitute = self._dropdowns.resolve(itemtype, label, fallback)
+            if substitute is not None:
+                return (
+                    substitute,
+                    Outcome.WRITTEN,
+                    FALLBACK_DETAIL.format(value=raw, fallback=fallback),
+                    raw,
+                )
+            return (
+                None,
+                Outcome.UNRESOLVED,
+                f"{raw!r} — valor ausente no dicionário do GLPI, e o valor padrão "
+                f"{fallback!r} também não existe nele",
+                "",
+            )
+
+        empty = self._dropdowns.dictionary_is_empty(itemtype)
+        reason = "dicionário vazio no GLPI" if empty else "valor ausente no dicionário do GLPI"
+        return None, Outcome.UNRESOLVED, f"{raw!r} — {reason}", ""
 
     def _sweep_unmapped(
         self,

@@ -191,6 +191,9 @@ PAGE = r'''<title>Migração Redmine → GLPI</title>
   .leg-num em { font-style: normal; color: var(--muted); font-weight: 400; font-size: 13px; }
 
   /* ---- stat tiles ---- */
+  .table-head.extra { margin-top: 36px; }
+  .section-intro { color: var(--muted); font-size: 13px; margin: 4px 0 12px; max-width: 80ch; }
+  .empty { color: var(--muted); font-size: 13px; margin: 4px 0 8px; }
   .tiles {
     display: grid;
     grid-template-columns: repeat(auto-fit, minmax(150px, 1fr));
@@ -241,6 +244,7 @@ PAGE = r'''<title>Migração Redmine → GLPI</title>
     letter-spacing: -.01em;
   }
   .hint { font-size: 13px; color: var(--muted); }
+  a.shared { font-size: 11px; color: var(--muted); white-space: nowrap; }
 
   .scroll { overflow-x: auto; border-radius: 10px; border: 1px solid var(--line); background: var(--surface); }
 
@@ -387,6 +391,24 @@ PAGE = r'''<title>Migração Redmine → GLPI</title>
   }
   .filter button:focus-visible { outline: 2px solid var(--accent); outline-offset: 1px; }
   tr[hidden] { display: none; }
+
+  /* ---- motivo da divergência ---- */
+  tr.is-explained td.stripe { border-left-color: var(--unknown); }
+  button.pill.toggle { border: 0; cursor: pointer; }
+  button.pill.toggle:hover { filter: brightness(.95); text-decoration: underline; }
+  button.pill.toggle:focus-visible { outline: 2px solid var(--accent); outline-offset: 1px; }
+  tr.detail > td {
+    background: var(--surface-alt);
+    border-left: 3px solid var(--line);
+    padding: 12px 16px 14px 24px;
+  }
+  tr.detail ul.why { margin: 0 0 10px; padding-left: 18px; color: var(--ink-2); }
+  tr.detail ul.why li + li { margin-top: 4px; }
+  tr.detail table.files { width: auto; margin: 0 0 10px; font-size: 12.5px; }
+  tr.detail table.files th, tr.detail table.files td { padding: 4px 10px 4px 0; }
+  tr.detail .actions { font-size: 12.5px; color: var(--muted); }
+  tr.detail .actions code { font-family: var(--mono); font-size: 12px; }
+  tr.flash td { background: var(--accent-soft); }
 </style>
 
 <div class="wrap">
@@ -399,7 +421,7 @@ PAGE = r'''<title>Migração Redmine → GLPI</title>
       arquivos são conferidas contra a árvore de origem no Redmine — quando os dois
       lados divergem, a tabela mostra <span class="mismatch">o encontrado / o esperado</span>.
     </p>
-    <div class="stamp">Gerado em %%STAMP%% por <code>migration_status.py --verify</code></div>
+    <div class="stamp">Gerado em %%STAMP%% por <code>migration_status.py</code></div>
   </header>
 
   <section class="panel progress">
@@ -426,7 +448,7 @@ PAGE = r'''<title>Migração Redmine → GLPI</title>
     <div class="tile">
       <div class="tile-k">Projetos</div>
       <div class="tile-v">%%PROJECTS%%</div>
-      <div class="tile-n">no GLPI, com marcador</div>
+      <div class="tile-n">criados por esta migração</div>
     </div>
     <div class="tile">
       <div class="tile-k">Tarefas</div>
@@ -446,7 +468,17 @@ PAGE = r'''<title>Migração Redmine → GLPI</title>
     <div class="tile flag">
       <div class="tile-k">Divergem</div>
       <div class="tile-v">%%DIVERGING%%</div>
-      <div class="tile-n">conferido contra o Redmine</div>
+      <div class="tile-n">%%DIVERGING_NOTE%%</div>
+    </div>
+    <div class="tile flag">
+      <div class="tile-k">Falhas</div>
+      <div class="tile-v">%%FAILED%%</div>
+      <div class="tile-n">%%FAILED_NOTE%%</div>
+    </div>
+    <div class="tile flag">
+      <div class="tile-k">Arquivos não migrados</div>
+      <div class="tile-v">%%PENDING%%</div>
+      <div class="tile-n">%%PENDING_NOTE%%</div>
     </div>
     <div class="tile grey">
       <div class="tile-k">Fora desta migração</div>
@@ -460,13 +492,16 @@ PAGE = r'''<title>Migração Redmine → GLPI</title>
     <div class="filter">
       <input id="q" type="search" placeholder="Filtrar por RDM, nome ou entidade…"
              aria-label="Filtrar a tabela" autocomplete="off">
-      <button id="only-diff" type="button" aria-pressed="false">Só divergências</button>
+      <button id="only-action" type="button" aria-pressed="false"
+              title="AÇÃO e DIVERGE: alguém precisa olhar">Exigem ação</button>
+      <button id="only-diff" type="button" aria-pressed="false"
+              title="Inclui EXPLICADO: arquivos que o Redmine já não tem">Todas as divergências</button>
       <span id="count" class="hint"></span>
     </div>
   </div>
 
   <div class="scroll">
-    <table>
+    <table id="projects">
       <thead>
         <tr>
           <th>RDM</th>
@@ -486,14 +521,25 @@ PAGE = r'''<title>Migração Redmine → GLPI</title>
     </table>
   </div>
 
+  %%SECTIONS%%
+
   <section class="notes">
     <div class="note warn">
-      <h3>Divergências têm três causas — nenhuma é perda silenciosa</h3>
+      <h3>Divergências têm quatro causas — nenhuma é perda silenciosa</h3>
       <p>
-        <strong>Arquivo grande demais.</strong> O GLPI aceita 50 MB, mas o
-        <code>post_max_size</code> do PHP é menor e recusa depois. Medido em
-        2026-08-31: 11,3 MB passa, 16,9 MB não. Esses arquivos continuam no
-        Redmine e vão para a lista de envio manual.
+        <strong>Arquivo removido do Redmine.</strong> O Redmine lista o anexo,
+        mas responde 404 ao baixá-lo: o arquivo já não está no disco dele. É o
+        caso de todos os projetos COELCE e AMPLA (2015–2017). O projeto é
+        migrado, o arquivo não tem como ser — aparece como
+        “removido do Redmine” na tabela de arquivos não migrados.
+      </p>
+      <p>
+        <strong>Arquivo grande demais.</strong> Há dois limites. O do GLPI
+        (<code>document_max_size</code>, 25 MB na produção em 2026-11-12) faz a
+        migração nem tentar o envio; o <code>post_max_size</code> do PHP pode ser
+        menor e recusar depois — na instância de teste, em 2026-08-31, 11,3 MB
+        passou e 16,9 MB não. Nos dois casos o arquivo continua no Redmine e
+        aparece na tabela de arquivos não migrados.
       </p>
       <p>
         <strong>Conexão caída no download.</strong> Um
@@ -528,11 +574,10 @@ PAGE = r'''<title>Migração Redmine → GLPI</title>
     <div class="note">
       <h3>Datas de criação: dois grupos</h3>
       <p>
-        Os projetos migrados a partir de 2026-08-27 carregam o
-        <code>created_on</code> real do Redmine, deslocado de UTC−3. Os
-        anteriores — 1286 a 1296 — carregam a data da própria migração, porque
-        a função de data só entrou depois. Decisão do responsável: ficam como
-        estão.
+        Todo projeto e tarefa criado por esta migração na produção carrega o
+        <code>created_on</code> real do Redmine, deslocado para UTC−3 — não a
+        data em que foi migrado. Ordenar por “Criado em” ordena pela abertura do
+        chamado.
       </p>
     </div>
   </section>
@@ -548,34 +593,93 @@ PAGE = r'''<title>Migração Redmine → GLPI</title>
   (function () {
     var box = document.getElementById("q");
     var onlyDiff = document.getElementById("only-diff");
+    var onlyAction = document.getElementById("only-action");
     var count = document.getElementById("count");
+    // Project rows only: a detail row follows its project and is never
+    // matched on its own.
     var rows = Array.prototype.slice.call(
-      document.querySelectorAll("tbody tr")
+      document.querySelectorAll("#projects tbody tr:not(.detail)")
     );
     var total = rows.length;
+    var ACTION = { action: 1, unexplained: 1 };
+    var ANY_DIFF = { action: 1, unexplained: 1, explained: 1 };
+
+    function detailOf(row) {
+      var next = row.nextElementSibling;
+      return next && next.classList.contains("detail") ? next : null;
+    }
+
+    function setOpen(row, open) {
+      var detail = detailOf(row);
+      var button = row.querySelector("button.toggle");
+      if (!detail || !button) { return; }
+      detail.hidden = !open || row.hidden;
+      button.setAttribute("aria-expanded", open ? "true" : "false");
+      button.textContent = button.textContent.replace(/[▸▾]/, open ? "▾" : "▸");
+    }
+
+    function pressed(button) { return button.getAttribute("aria-pressed") === "true"; }
 
     function apply() {
       var needle = box.value.trim().toLowerCase();
-      var diffOnly = onlyDiff.getAttribute("aria-pressed") === "true";
+      var wanted = pressed(onlyAction) ? ACTION : pressed(onlyDiff) ? ANY_DIFF : null;
       var shown = 0;
       rows.forEach(function (row) {
-        var matchesText = !needle || row.textContent.toLowerCase().indexOf(needle) !== -1;
-        var matchesDiff = !diffOnly || row.classList.contains("is-diverge");
-        var visible = matchesText && matchesDiff;
+        var detail = detailOf(row);
+        var text = row.textContent + (detail ? " " + detail.textContent : "");
+        var matchesText = !needle || text.toLowerCase().indexOf(needle) !== -1;
+        var matchesState = !wanted || wanted[row.getAttribute("data-state")];
+        var visible = matchesText && matchesState;
         row.hidden = !visible;
+        if (detail) {
+          var open = row.querySelector("button.toggle").getAttribute("aria-expanded") === "true";
+          detail.hidden = !visible || !open;
+        }
         if (visible) { shown += 1; }
       });
       count.textContent =
         shown === total ? total + " projetos" : shown + " de " + total + " projetos";
     }
 
-    box.addEventListener("input", apply);
-    onlyDiff.addEventListener("click", function () {
-      var on = onlyDiff.getAttribute("aria-pressed") === "true";
-      onlyDiff.setAttribute("aria-pressed", on ? "false" : "true");
+    function toggleFilter(button, other) {
+      var on = pressed(button);
+      button.setAttribute("aria-pressed", on ? "false" : "true");
+      other.setAttribute("aria-pressed", "false");
       apply();
+    }
+
+    box.addEventListener("input", apply);
+    onlyDiff.addEventListener("click", function () { toggleFilter(onlyDiff, onlyAction); });
+    onlyAction.addEventListener("click", function () { toggleFilter(onlyAction, onlyDiff); });
+
+    document.getElementById("projects").addEventListener("click", function (event) {
+      var button = event.target.closest("button.toggle");
+      if (!button) { return; }
+      setOpen(button.closest("tr"), button.getAttribute("aria-expanded") !== "true");
     });
+
+    // "#rdm-20438" - from the unmigrated-files table or a shared link: show
+    // that project, open its detail, bring it into view.
+    function openFromHash() {
+      var match = /^#rdm-(\d+)$/.exec(location.hash);
+      if (!match) { return; }
+      var row = document.getElementById("rdm-" + match[1]);
+      if (!row) { return; }
+      if (row.hidden) {
+        box.value = "";
+        onlyDiff.setAttribute("aria-pressed", "false");
+        onlyAction.setAttribute("aria-pressed", "false");
+        apply();
+      }
+      setOpen(row, true);
+      row.scrollIntoView({ block: "center" });
+      row.classList.add("flash");
+      setTimeout(function () { row.classList.remove("flash"); }, 1600);
+    }
+    window.addEventListener("hashchange", openFromHash);
+
     apply();
+    openFromHash();
   })();
 </script>
 '''

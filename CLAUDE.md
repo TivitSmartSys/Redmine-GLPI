@@ -23,9 +23,9 @@ ones that bit.
 
 | | test instance | **production** |
 |---|---|---|
-| project container (`camposadicionaisprojeto`, dom, Project) | 15 | **17** |
+| project container (Project) | 15 `camposadicionaisprojeto` dom | **23** `adicionalprojetosenel` tab (17 until 2026-11-12) |
 | Faturamento container (`abadefaturamento`, tab, ProjectTask) | 26 | **18** |
-| `document_max_size` reported by `getGlpiConfig` | 50 MB | **10 MB** |
+| `document_max_size` reported by `getGlpiConfig` | 50 MB | **25 MB** (10 until 2026-11-12) |
 | projects on the instance | 1274 | 1028 |
 | roots migrated by this tool | 171 + others | **7** |
 
@@ -42,6 +42,22 @@ interpolates those constants rather than a transcribed number, pinned by
 `DEFAULT_ENTITY_ID` is 75 and that is correct here: verified live 2026-09-10 to
 resolve to `TIVIT > SMART SYSTEMS`. It was not touched by the production refit,
 so it was worth checking; it survived the check.
+
+**The project container moved to 23 on 2026-11-12** (measured live). The admin
+created container **23** `adicionalprojetosenel` ("Projetos Enel", type
+**tab**) and deactivated 17. Same 22 fields, but every non-dropdown one carries
+the `two` suffix — including the dedup marker, **`rdmfield` → `rdmfieldtwo`**;
+dropdowns kept their names and share 17's dictionaries. Prose below that says
+"container 15/17" or `rdmfield` means the project container and its marker;
+trust `CONTAINER_ID_ADDITIONAL_FIELDS` and `MARKER_COLUMN`.
+
+**Container 17 is still read, never written.** It holds the markers of the 11
+roots migrated before the switch (GLPI 484, 945, 1032–1038, 1041, 1043).
+`MARKER_SOURCES` lists both containers and every marker reader — dedup, the
+batch's pending sweep, Progresso, `reset_migration.py` — goes through it, so
+those 11 stay visible as migrated. `tests/test_marker_column.py` pins both
+that and the mapping↔`MARKER_COLUMN` agreement. Because 23 is "tab", nothing
+validates its values inside `POST /Project` any more.
 
 **There is no phase 0 on production.** See the batch section — `purge_import.py`
 is retired and refuses to run.
@@ -67,11 +83,18 @@ python migration_status.py                       # progress table in the termina
 python migration_status.py --html reports/status.html --out reports/STATUS.md
 python migration_status.py --verify              # also compares each tree against Redmine (slow)
 python migration_status.py --from-cache          # re-render the last read, touching nothing
+python migration_status.py --verify --workers 4    # same reads over 4 sessions (~5,900 projects)
 python migration_status.py --pending-files reports/PENDENTES.md   # attachments GLPI refused
 
 python reset_migration.py --issue 16467              # diagnose only — deletes nothing
 python reset_migration.py --issue 16467 --apply      # forget the migration, after "sim"
 python reset_migration.py --issue 16467 --local-only # clear the SQLite map, leave GLPI alone
+
+python retry_files.py --issue 4705                   # dry-run: files of a MIGRATED root to re-check
+python retry_files.py --issue 4705,15459 --apply --yes # re-send the ones GLPI does not have
+python retry_files.py --issue 2443 --complete --apply --yes  # finish a shell project (POST landed, answer lost)
+python link_shared_faturamentos.py [--apply]           # pointer notes for shared Faturamentos
+python repair_faturamento_rows.py --from-log <batch log> [--apply]  # fill refused Faturamento tabs
 
 python serve.py                           # web panel on http://127.0.0.1:8000 (opens a browser)
 python serve.py --port 8123 --no-browser  # same, without the browser
@@ -81,6 +104,7 @@ python migrate_batch.py --project operacao-cemig             # dry-run, one Redm
 python migrate_batch.py --project hydro --apply --limit 20    # writes, first 20 pending roots only
 python migrate_batch.py --project projetos-telecom --apply --yes  # non-interactive confirmation
 python migrate_batch.py --project hydro --resume <run-id>     # retomada: retries pending + failed
+python migrate_batch.py --project projetos-telecom --issues 2109,20802 --apply  # only these roots (must be pending roots of --project)
 python migrate_batch.py --project hydro --db path\to\other.db # override the SQLite ledger
 python migrate_batch.py --project hydro --reports out\dir     # override the reports directory (default: reports)
 python migrate_batch.py --project hydro --apply --skip-attachments --skip-notes  # same flags main.py takes, per item
@@ -90,6 +114,16 @@ python migrate_batch.py --project hydro --apply --skip-attachments --skip-notes 
 whatever flags it is given. Do not reach for it; see the batch section.
 `--purge-record` on `migrate_batch.py` is the vestige of that phase and now has
 nothing to fold in.
+
+`retry_files.py` (2026-11-20) re-sends the files of a root that IS migrated
+but lost some uploads — a GLPI or network drop mid-run (RDM 4705 lost six to
+a DNS outage in Telecom batch 7). It rebuilds the plan, fills every GLPI id
+from `migration_map`, and runs only `apply_notes` + `apply_attachments`; both
+dedup by marker, so existing rows come back `DEDUP_GLPI` and nothing is
+created twice. It then replaces the root's latest apply report (old one kept
+as `RDM<n>.txt.<ts>.orig`, which the dashboard's `*.txt` glob ignores) so the
+Progresso tab stops listing files that are now in GLPI. A file Redmine answers
+with 404/500 stays on the list — RDM 17536's `.xlsb` gets HTTP 500 every time.
 
 `reset_migration.py` exists because deleting the project in GLPI does **not**
 unblock a re-run: the container-15 row carrying `rdmfield` outlives its project,
@@ -103,7 +137,7 @@ while the host project is alive; a project in the trash counts as orphaned.
 
 Exit codes: `0` ok, `1` failed/aborted, `2` configuration error.
 
-There is a pytest suite (`python -m pytest tests -q`, **322 tests**) covering the
+There is a pytest suite (`python -m pytest tests -q`, **390 tests**) covering the
 confirm gate, the summary figures, the VARCHAR(255) truncation, the client→entity
 map, the CEMIG scope rules and the root-tracker guard, the creation-date shift,
 and the attachment and
@@ -633,6 +667,87 @@ is a real write because `os.access` lies on a read-only mount.
 `scope` and no `imported` key, and the page says so rather than claiming the
 instance holds nothing — the same rule as the table's "sem mapa" column.
 
+**Failures, warnings and unmigrated files are on the page since 2026-11-12.**
+Before that the tab showed only what *had* migrated: the ledger was never read
+and the file list was CLI-only. `collect_findings()` builds three tables from
+two **local** sources — the `batch_item` ledger (roots whose *last* state is
+`failed` and that still have no marker) and the per-item **apply** reports
+(`[AVISO]` lines, and every section-8 file marked FALHA, *grande demais* or
+*NÃO MIGRADO*). It costs no GLPI call, so `/api/status/page` computes it per
+request: a batch that just finished shows up without a rescan. Four rules:
+
+- **Only runs the ledger knows.** The local `reports/` mixes August runs on the
+  *test* instance with production ones; a list built from all of it would ask
+  someone to hand-upload files of projects production does not have.
+- **Only apply reports, latest per root.** A dry-run lists every big file as
+  unmigrated without having tried anything.
+- **TOO_BIG counts.** It used to be left out, which hid exactly the files that
+  need a manual upload.
+- **A 404 is not a manual upload.** `FAILED_DOWNLOAD` whose reason is a 404
+  becomes *removido do Redmine* (`KIND_GONE`) and stays out of the actionable
+  count; a dropped connection stays *falha ao baixar*. Measured 2026-11-18: all
+  937 COELCE/AMPLA roots (2015-2017) have their files gone from Redmine's disk
+  (RDM 2109 → GLPI 1063, 3/3 files 404), and counting them as "send by hand"
+  would bury the few files that can still be sent.
+- **Labels come from `REPORT_ATTACHMENT_STATUS`**, the table the report writes
+  them from, and the host regex accepts any kind — "Faturamento RDM n" was
+  missed before and its files were credited to the previous task.
+
+**A DIVERGE explains itself since 2026-11-18.** `explain_divergence()` crosses
+each diverging row with its root's findings and gives it one of three states:
+**EXPLICADO** (every missing file answered 404 — nothing to do), **AÇÃO** (the
+gap is fully listed and some of it can still be sent by hand, or a note was
+refused), **DIVERGE** (the reports do not account for the gap — typically
+something added in Redmine after the migration). The pill opens a detail row
+with the reason, the files and links to the GLPI project and the Redmine issue
+(`page_links()`); the files table links back via `#rdm-<n>`. The "Divergem"
+tile counts AÇÃO + DIVERGE and names the explained ones beside it — the 937
+COELCE/AMPLA roots would otherwise bury the few that need a person.
+`_fill_expected` now counts only what the plan writes: out-of-scope children
+(`Disposition.SKIPPED`) are left out, so they no longer read as a DIVERGE.
+
+**A Faturamento shared by several roots lives in ONE project** (measured
+2026-11-20). Faturamentos RDM 15416-15419 are linked by relation to twelve
+Telecom roots; 15476 and 15721 to two each. A GLPI ProjectTask belongs to one
+project, so the first root migrated (RDM 15415) got the tasks and every later
+root reused them through `migration_map` — no copy, no second container-18
+row (the log shows the same row id each time; `fill_container_via_host`
+re-PUTs identical values). The dashboard used to expect those tasks, notes and
+files on every root and read "0 / 4". `shared_owner()` now drops them from the
+expected side and the tasks cell shows "+N compart." linking to the owner.
+
+**Every other root gets a pointer note — option 2, the manager's decision of
+2026-11-20.** No copy of the task (that would count the invoice twelve times)
+and no silence either: `apply_plan` step 4 detects a Faturamento whose map row
+names another root as parent, reuses the task, skips its container row and
+calls `write_shared_faturamento_note`, which writes one `Notepad` on THIS
+project: "[Faturamento compartilhado] RDM n … migrado no projeto GLPI x (RDM
+y), tarefa GLPI t". Marker `rdmshared:<faturamento id>` on its own first line,
+scoped to the project like `rdmnote:`, so a re-run never doubles it.
+`link_shared_faturamentos.py` (dry-run default, `--apply`) backfills the roots
+migrated before that date through the same function; it reads each migrated
+root's relations (one Redmine GET each) and confirms tracker 15 before writing,
+because the map alone cannot tell a Faturamento from a related plain task.
+`tests/test_shared_faturamento.py` pins both.
+
+**The final page (2026-11-21) taught two more rules.** A shared
+Faturamento's files are listed in every linked root's report but expected only
+on its owner, so `explain_divergence` drops them from the pending side too -
+48 roots read DIVERGE for that alone. And 404 files are **counted, not
+listed**, in both the files table and the detail rows: ~15,900 of them pushed
+the published page to 17 MB, past the 16 MB limit, and none needs a person.
+`--pending-files` still writes every one.
+
+**Hand-marked projects are separated, not counted.** Four production projects
+(484, 945, 1041, 1043) carry a marker somebody typed in the GLPI UI.
+`Row.foreign` is true when the project's name differs from the Redmine subject
+**and** contains its own "RDM n" — both conditions, so neither an edited
+subject nor a subject that cites another ticket flips one of ours. They leave
+the progress bar and get their own table; the batch still treats them as
+migrated. This is why `collect()` now always reads the root issue when it has
+a Redmine client (`verify` only gates the full tree comparison) — which also
+fixed the legend, which read 0 for every project without `--verify`.
+
 The Lote view now defaults its limit to **500**, with a hint saying so. It is a
 recommendation, not a ceiling: the server still accepts any number, and pinning
 one in `serve.py` would make an operational choice unchangeable without a code
@@ -770,7 +885,16 @@ to migrate, and it has no entry in `batch.selection.REDMINE_PROJECTS`.
 2. **Never auto-create a dropdown entry or an entity.** No match → skip the
    field + warn. Most dictionaries were populated on 2026-08-03, but a populated
    dictionary is not full coverage — an unmatched value is still skipped and
-   reported, never invented.
+   reported, never invented. **One named exception since 2026-11-18:** the
+   manager's rule that a `Tipo do Projeto` value outside GLPI's (rebuilt) list
+   is written as **"Outro"**. It is a `fallback:` key on that single
+   `mapping.yml` entry, not a default: the value is WRITTEN (section 7 is
+   unchanged), the original rides in `FieldRecord.fallback_from`, the report
+   lists it under "VALORES FORA DA LISTA DO GLPI", and `audit_coverage.py`
+   shows it as `[→ Outro]` rather than lost. If "Outro" leaves the list, the
+   field is UNRESOLVED again. Do not add a fallback to another field without
+   an equally explicit business rule — `tests/test_dropdown_fallback.py`
+   pins that Despesa still reports a miss.
 3. **Never write to a field with `is_active: 0`** (declared under `never_write`
    in `mapping.yml`) — with one deliberate exception, `rdmfield`. Note the
    reason: verified in plugin source 1.24.3 that such a write is **not**
@@ -1059,6 +1183,15 @@ starts failing exactly as `POST /Project` did — the fix would be the same merg
   perfectly well. The current behaviour is correct — attempt the upload, report
   the refusal as `FAILED_UPLOAD`, keep going.
 
+  **Every Redmine read retries a dropped connection since 2026-11-19** — issue
+  and tree reads too, not only downloads: Telecom batch 3 lost RDM 17525 whole
+  to a `RemoteDisconnected` while the issue itself was being read, a path that
+  had no retry. Manager's rule: the original attempt plus at most **3**
+  retries (`REDMINE_RETRY_ATTEMPTS = 4`), pauses 5/15/30 s, one `[AVISO]` line
+  printed per retry. `RedmineClient._with_retry` is the single loop for `_get`
+  and `download_attachment`. The paragraph below describes the download-only
+  first version (3 attempts, 2/5 s).
+
   **A dropped connection is retried since 2026-08-31; a 404 is not.**
   `download_attachment` makes up to `DOWNLOAD_RETRY_ATTEMPTS` (3) attempts with
   a growing pause, catching `requests.RequestException` only. The status-code
@@ -1098,6 +1231,57 @@ starts failing exactly as `POST /Project` did — the fix would be the same merg
   permissão" text as a real rights problem, and so does a container row whose
   host item was deleted. Confirm the parent still exists before blaming rights —
   on 2026-08-07 a deleted project sent this diagnosis down a false trail.
+- **On production a "tab" container row is filled through its HOST item, never
+  written directly.** Measured 2026-11-18. When a Project or ProjectTask is
+  added, the plugin creates its container rows itself (empty, or filled from
+  the POST input when the values ride in it — which is why container 23 comes
+  out complete). A second `POST` on the container itemtype and a direct `PUT`
+  on the row are **both refused** with "Você não tem permissão", even though
+  Super-Admin holds right `4` on containers 18 and 23 — the highest value the
+  plugin's profile screen stores (382 rows read: only 0, 1 and 4 exist), so
+  there is no right to raise and inventing a `7` over the API would be a
+  guess. What works is what the GLPI form does: `PUT /ProjectTask/<id>` (or
+  `/Project/<id>`) with the container fields **plus `c_id`**. Proven on task
+  14094: all 11 Faturamento values landed in the plugin's row 78, no second
+  row, container 15 untouched. `fill_container_via_host` does this and reads
+  the row back, because the PUT answers `{"id": true}` whatever the plugin did.
+  The first Faturamento migrated on production (RDM 20438 → 1060) hit the old
+  path and was repaired by hand this way.
+- **A GLPI session expires during a long run, and the client renews it.**
+  2026-11-21: the final dashboard scan of ~5,900 projects ran ten hours on one
+  session; it expired, 1643 projects answered `401 ERROR_SESSION_TOKEN_INVALID`,
+  and the closing read failed too, so nothing was saved. `_request` now renews
+  once on that code and **re-applies `changeActiveEntities` before retrying** -
+  the widening belongs to the session, and a renewed session without it would
+  make every marker search blind to other entities, i.e. silent duplicates in
+  a batch. `--workers N` splits the scan over N independent sessions, each
+  widened, each with its own read-only SQLite connection. Test tokens must be
+  long and unique: `init_session` registers them for `redact()`, and a token
+  like "x" would be scrubbed from every later test's output.
+- **A POST /Project can land while its answer is lost, and on container 23
+  that project already carries the marker.** 2026-11-20, RDM 2443: the network
+  dropped mid-POST, GLPI had created project 5630 with `rdmfieldtwo` (tab
+  values ride in the POST input), the batch recorded a failure, and every later
+  batch would have seen the marker and skipped the root - an empty shell
+  forever. The opposite of the VARCHAR case above, where the project exists
+  WITHOUT a marker. `apply_plan` step 1 now asks GLPI for the marker when the
+  POST raises (`_recover_created_project`, 3 tries 10 s apart) and carries on
+  with the project it finds. A shell that slips through anyway shows up on the
+  dashboard as "sem mapa" (marker, no map row); `retry_files.py --complete`
+  records it in the map and runs the full `apply_plan` on it.
+- **The plugin stopped pre-creating "tab" rows on 2026-11-20, and the host
+  PUT creates them.** Every ProjectTask up to 17084 (end of batch 7's night
+  run) got an empty container-18 row from the plugin; every task after it -
+  ours and 60 "Etapa" tasks another user created that morning - got none.
+  `create_faturamento_row` then fell through to the direct POST, which
+  production refuses, and all 61 Faturamentos of the resumed batch 7 were
+  created with an empty Faturamento tab. The same `PUT /ProjectTask/<id>` with
+  `c_id` that fills an existing row also CREATES a missing one (task 17147 ->
+  row 3069, all 11 values read back), so it is now tried first whatever the
+  row state; the POST is only the fallback when that PUT lands nothing.
+  `repair_faturamento_rows.py` filled the 61 afterwards, and the dashboard
+  drops a refused-row warning once the row is in `migration_map`. Cause on
+  the GLPI side unknown - nothing in the container's own record changed.
 - **`_search(full_range=True)` pins `range` to `"0-999"` — a ceiling, not a page
   loop.** GLPI already held 930 container-15 rows on 2026-08-27, close enough
   that one more import would have truncated the read in silence, and a
@@ -1111,8 +1295,10 @@ starts failing exactly as `POST /Project` did — the fix would be the same merg
 
 Two things gate a full Telecom run, and neither is in this repository:
 
-1. **`post_max_size` in `php.ini`.** Measured ~16 MB against a 10 MB
-   `document_max_size`; ~4% of attachments in a 20-project sample were refused.
+1. **`post_max_size` in `php.ini`.** Measured ~16 MB on the test instance;
+   production's `document_max_size` reads **25 MB** since 2026-11-12
+   (`DOCUMENT_MAX_SIZE_MB` follows it), its PHP limit is still unmeasured.
+   ~4% of attachments in a 20-project sample were refused.
    Telecom is 5451 roots. Files over the limit are reported as `FAILED_UPLOAD`
    and left in Redmine, so this costs data silently unless the report is read.
 2. **789 production projects named "RDM &lt;n&gt;" carry no marker.** They are

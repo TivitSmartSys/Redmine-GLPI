@@ -38,8 +38,12 @@ from report import messages  # noqa: E402
 PROJECT_LABELS = (
     "REPORT_CONTAINER15_HEADER",
     "APPLY_CONTAINER15_WRITTEN",
-    "RESET_MARKER_HEADER",
 )
+
+# Since 2026-11-12 a marker may live in the current container or in the
+# retired 17, so the reset header names no container and each marker line
+# names its own - a fixed number there would be wrong for one of the two.
+RESET_MARKER_LINES = ("RESET_MARKER_ORPHAN", "RESET_MARKER_TRASHED", "RESET_MARKER_ACTIVE")
 
 FATURAMENTO_LABELS = (
     "REPORT_FATURAMENTO_LINE",
@@ -57,6 +61,15 @@ def test_project_container_labels_name_the_real_container(name):
     text = getattr(messages, name)
 
     assert f"container {CONTAINER_ID_ADDITIONAL_FIELDS}" in text
+
+
+@pytest.mark.parametrize("name", RESET_MARKER_LINES)
+def test_reset_marker_lines_name_the_container_they_found(name):
+    assert "{itemtype}" in getattr(messages, name)
+
+
+def test_reset_marker_header_does_not_pin_one_container():
+    assert "container" not in messages.RESET_MARKER_HEADER
 
 
 @pytest.mark.parametrize("name", FATURAMENTO_LABELS)

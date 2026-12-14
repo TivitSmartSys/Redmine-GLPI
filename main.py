@@ -12,6 +12,7 @@ from __future__ import annotations
 
 import argparse
 import sys
+import time
 import tempfile
 from pathlib import Path
 
@@ -29,6 +30,7 @@ from config.settings import (  # noqa: E402
     ITEMTYPE_FATURAMENTO,
     ITEMTYPE_NOTEPAD,
     NOTE_MARKER_PREFIX,
+    SHARED_FATURAMENTO_MARKER_PREFIX,
     ConfigError,
     load_settings,
     load_yaml,
@@ -430,6 +432,25 @@ def check_already_migrated(glpi: GlpiClient, issue_id: int) -> int | None:
     return int(rows[0].get("items_id") or 0) or None
 
 
+PROJECT_RECOVERY_ATTEMPTS = 3
+PROJECT_RECOVERY_PAUSE_SECONDS = 10
+
+
+def _recover_created_project(glpi: GlpiClient, issue_id: int) -> int | None:
+    """The project a failed POST /Project may have created anyway, or None.
+
+    Read by marker, a few times: the failure that makes this necessary is
+    usually the network, and the lookup needs the network too.
+    """
+    for attempt in range(PROJECT_RECOVERY_ATTEMPTS):
+        try:
+            return check_already_migrated(glpi, issue_id)
+        except ApiError:
+            if attempt + 1 < PROJECT_RECOVERY_ATTEMPTS:
+                time.sleep(PROJECT_RECOVERY_PAUSE_SECONDS)
+    return None
+
+
 def project_create_payload(plan: ProjectPlan) -> dict:
     """Input for POST /Project: the core columns AND the container-15 values.
 
@@ -449,6 +470,13 @@ def project_create_payload(plan: ProjectPlan) -> dict:
     creates the container row from these values; write_additional_fields_row
     then finds that row and updates it, which is what fills in the columns the
     plugin skips - rdmfield, the dedup marker, among them (it is is_active 0).
+
+    2026-11-12: the project container is now container 23, type "tab", and the
+    "dom" container 17 is inactive. Nothing validates the merged values inside
+    POST /Project any more and the row is written by
+    write_additional_fields_row (create-or-update). The merge is kept: GLPI
+    drops input keys that are not Project columns, and should the admin ever
+    switch back to a "dom" container it is exactly what that needs.
     """
     payload = dict(plan.container15.payload)
     # Core columns win on any name clash: they are the ones GLPI's own Project
@@ -511,7 +539,20 @@ def apply_plan(
             )
         )
     else:
-        project_id = glpi.create_project(project_create_payload(plan))
+        try:
+            project_id = glpi.create_project(project_create_payload(plan))
+        except ApiError:
+            # 2026-11-20, RDM 2443: the POST landed - project 5630 WITH its
+            # marker, since the tab container's values ride in the input - and
+            # the network dropped before the answer. Every later batch then
+            # saw the marker and skipped the root, leaving an empty shell.
+            # Ask GLPI before giving up; a project carrying THIS root's marker
+            # is ours, and step 1 simply continues with it.
+            project_id = _recover_created_project(glpi, plan.issue_id)
+            if project_id is None:
+                raise
+            print(messages.APPLY_PROJECT_RECOVERED.format(
+                glpi_id=project_id, issue_id=plan.issue_id))
         store.record(plan.issue_id, project_id, "Project", status=STATUS_OK)
         print(
             messages.APPLY_PROJECT_CREATED.format(
@@ -568,14 +609,35 @@ def apply_plan(
     #    (spec 6.5) - aborting here would leave a project half written.
     for item in plan.faturamento:
         existing = store.lookup(item.issue_id, "ProjectTask")
+        owner_root = getattr(existing, "parent_redmine_id", None)
+        if existing and owner_root not in (None, plan.issue_id):
+            # Shared Faturamento (2026-11-20): linked to several roots, and its
+            # task already belongs to the project of the root migrated first. A
+            # GLPI task has one project, so no copy is made and its container
+            # row is not touched again - this root gets a pointer note instead.
+            # Registered in glpi_ids so its notes and files resolve to the task
+            # and dedup there, exactly as they did before this branch existed.
+            item.glpi_task_id = existing.glpi_id
+            plan.glpi_ids[item.issue_id] = item.glpi_task_id
+            write_shared_faturamento_note(
+                glpi, store, project_id, item.issue_id,
+                str(item.issue.get("subject") or ""),
+                existing.glpi_id, owner_root, plan.notes,
+            )
+            continue
         if existing:
             item.glpi_task_id = existing.glpi_id
         else:  # noqa: RET505 - the id is registered in plan.glpi_ids below
             task_payload = dict(item.core.payload)
             task_payload["projects_id"] = project_id
             item.glpi_task_id = glpi.create_project_task(task_payload)
+            # The root as parent, since 2026-11-18: a Faturamento always hangs
+            # off the ROOT project, and recording no parent left it invisible to
+            # migration_status, which finds a tree's tasks by parent - RDM 20438
+            # read 4 tasks and 10 files while GLPI held 5 and 11.
             store.record(
-                item.issue_id, item.glpi_task_id, "ProjectTask", status=STATUS_OK
+                item.issue_id, item.glpi_task_id, "ProjectTask",
+                parent_redmine_id=plan.issue_id, status=STATUS_OK,
             )
             print(
                 messages.APPLY_FATURAMENTO_TASK_CREATED.format(
@@ -621,6 +683,55 @@ def apply_plan(
         apply_attachments(glpi, redmine, plan, store)
 
     print(messages.APPLY_DONE)
+
+
+def write_shared_faturamento_note(
+    glpi: GlpiClient,
+    store: MigrationStore,
+    project_id: int,
+    fat_id: int,
+    subject: str,
+    task_id: int,
+    owner_root: int,
+    log: list[str] | None = None,
+) -> int | None:
+    """Pointer note on `project_id` for a Faturamento owned by another root.
+
+    Dedup by the `rdmshared:<fat id>` marker on THIS project's Notes, so a
+    re-run - or the backfill in link_shared_faturamentos.py, which calls this
+    same function - never writes it twice. A refusal is reported and swallowed:
+    the project is complete without the pointer, which is only a signpost.
+    Returns the Notepad id, or None when the write failed.
+    """
+    owner = store.lookup(owner_root, "Project")
+    owner_project = owner.glpi_id if owner else "?"
+    marker = f"{SHARED_FATURAMENTO_MARKER_PREFIX}{int(fat_id)}"
+    fields = dict(fat_id=fat_id, owner_project=owner_project, owner_root=owner_root)
+    try:
+        found = glpi.find_notepad_with_marker("Project", project_id, marker)
+        if found:
+            print(messages.APPLY_SHARED_FATURAMENTO_NOTE_EXISTS.format(
+                note_id=found.get("id"), **fields))
+            return int(found.get("id") or 0) or None
+        note_id = glpi.create_notepad(
+            "Project", project_id,
+            messages.SHARED_FATURAMENTO_NOTE.format(
+                marker=marker, subject=subject, task_id=task_id, **fields
+            ),
+        )
+    except ApiError as exc:
+        text = messages.APPLY_SHARED_FATURAMENTO_NOTE_FAILED.format(
+            detail=messages.redact(exc), **fields)
+        print(text)
+        if log is not None:
+            log.append(text)
+        return None
+    text = messages.APPLY_SHARED_FATURAMENTO_NOTE_WRITTEN.format(
+        note_id=note_id, project_id=project_id, **fields)
+    print(text)
+    if log is not None:
+        log.append(text)
+    return note_id
 
 
 def apply_attachments(

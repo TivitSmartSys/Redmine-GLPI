@@ -236,6 +236,10 @@ PREFLIGHT_ABORTED = "== Preflight falhou. Nada foi gravado. =="
 HTTP_ERROR = "Erro HTTP {status} em {method} {path}: {detail}"
 
 CONNECTION_ERROR = "Falha de conexão com {system}: {detail}"
+REDMINE_RETRYING = (
+    "  [AVISO] Redmine fechou a conexão (tentativa {attempt} de {total}); "
+    "nova tentativa em {wait} s."
+)
 
 REDMINE_ISSUE_NOT_FOUND = "Issue {issue_id} não encontrada no Redmine."
 
@@ -543,6 +547,20 @@ REPORT_TRUNCATED_KEPT = "      gravado: {value}"
 REPORT_TRUNCATED_LOST = "      perdido: {value}"
 REPORT_TRUNCATED_NONE = "  (nenhum)"
 
+# A list value GLPI does not have, written as the entry's `fallback` instead
+# (mapping.yml; today only "Tipo do Projeto" -> "Outro", rule of 2026-11-18).
+# Unnumbered for the same reason as the block above: the field reached GLPI.
+REPORT_SECTION_FALLBACK = "VALORES FORA DA LISTA DO GLPI — GRAVADOS COMO VALOR PADRÃO"
+REPORT_FALLBACK_INTRO = (
+    "  O valor do Redmine não existe na lista do GLPI. Por regra do responsável\n"
+    "  (2026-11-18), o campo recebe o valor padrão em vez de ficar vazio. O valor\n"
+    "  original continua no Redmine e fica registrado aqui."
+)
+REPORT_FALLBACK_LINE = (
+    "  - {column} (origem: {source}{origin}): Redmine {original!r} → GLPI {fallback!r}"
+)
+REPORT_FALLBACK_NONE = "  (nenhum)"
+
 REPORT_SECTION_FATURAMENTO = (
     f"FATURAMENTO (tarefa tipo Faturamento + container {_C_FATURAMENTO})"
 )
@@ -592,6 +610,32 @@ APPLY_FATURAMENTO_TASK_CREATED = (
 APPLY_FATURAMENTO_CREATED = (
     f"[OK] Linha de Faturamento criada: container {_C_FATURAMENTO} {{row_id}} na tarefa "
     "{task_id} (RDM {issue_id})."
+)
+# Option 2 of 2026-11-20: a Faturamento linked to several roots lives in the
+# project of the first root migrated; every other root gets this pointer note.
+SHARED_FATURAMENTO_NOTE = (
+    "{marker}\n"
+    "[Faturamento compartilhado] RDM {fat_id} — {subject}\n"
+    "Este Faturamento também está ligado a este projeto no Redmine, mas uma "
+    "tarefa do GLPI pertence a um só projeto. Ele foi migrado no projeto "
+    "GLPI {owner_project} (RDM {owner_root}), tarefa GLPI {task_id}, com as "
+    "notas e os arquivos dele."
+)
+APPLY_SHARED_FATURAMENTO_NOTE_WRITTEN = (
+    "[OK] Faturamento RDM {fat_id} pertence ao projeto GLPI {owner_project} "
+    "(RDM {owner_root}); nota de referência gravada: Nota {note_id} → Project {project_id}."
+)
+APPLY_SHARED_FATURAMENTO_NOTE_EXISTS = (
+    "[--] Faturamento RDM {fat_id} pertence ao projeto GLPI {owner_project} "
+    "(RDM {owner_root}); a nota de referência já existe (Nota {note_id})."
+)
+APPLY_SHARED_FATURAMENTO_NOTE_FAILED = (
+    "[AVISO] Faturamento RDM {fat_id} pertence ao projeto GLPI {owner_project} "
+    "(RDM {owner_root}); a nota de referência NÃO foi gravada: {detail}"
+)
+APPLY_PROJECT_RECOVERED = (
+    "[OK] A gravação do projeto caiu sem resposta, mas o GLPI o criou: GLPI "
+    "{glpi_id} (RDM {issue_id}) tem o marcador desta raiz - a migração continua nele."
 )
 APPLY_FATURAMENTO_DEGRADED = (
     "[AVISO] A tarefa de Faturamento RDM {issue_id} foi criada (GLPI "
@@ -690,21 +734,23 @@ RESET_LOCAL_ROW = "  RDM {issue_id:<7} {itemtype:<38} GLPI {glpi_id:<7} {migrate
 RESET_LOCAL_EMPTY = "  (nenhuma linha para esta árvore)"
 RESET_LOCAL_COUNT = "  Total: {count} linha(s) a apagar."
 
-RESET_MARKER_HEADER = f"-- Marcador rdmfield no GLPI (container {_C_PROJECT}) --"
+# No container number in the header: since 2026-11-12 a marker may sit in the
+# current container or in the retired 17, and each line names its own.
+RESET_MARKER_HEADER = "-- Marcador RDM no GLPI --"
 RESET_MARKER_NONE = (
     "  (nenhum marcador para esta issue — o GLPI já não bloqueia a migração)"
 )
 RESET_MARKER_ORPHAN = (
-    "  [ÓRFÃO] linha {row_id} aponta para o projeto {project_id}, que não existe "
+    "  [ÓRFÃO] linha {row_id} de {itemtype} aponta para o projeto {project_id}, que não existe "
     "mais. Pode ser apagada."
 )
 RESET_MARKER_TRASHED = (
-    "  [NA LIXEIRA] linha {row_id} aponta para o projeto {project_id}, que está "
+    "  [NA LIXEIRA] linha {row_id} de {itemtype} aponta para o projeto {project_id}, que está "
     "na lixeira do GLPI. Será apagada — se o projeto for restaurado depois, "
     "ficará sem marcador e poderá ser duplicado."
 )
 RESET_MARKER_ACTIVE = (
-    "  [ATIVO] linha {row_id} aponta para o projeto {project_id}, que continua "
+    "  [ATIVO] linha {row_id} de {itemtype} aponta para o projeto {project_id}, que continua "
     "existindo no GLPI."
 )
 RESET_REFUSED_ACTIVE = (
@@ -1084,6 +1130,16 @@ CLI_HELP_BATCH = (
 )
 CLI_HELP_BATCH_PROJECT = "Identificador do projeto no Redmine."
 CLI_HELP_BATCH_LIMIT = "Migra no máximo N raízes nesta execução."
+CLI_HELP_BATCH_ISSUES = (
+    "Migra somente estas raízes (RDM separados por vírgula), na ordem do Redmine. "
+    "Cada uma precisa ser raiz do projeto informado em --project e ainda não migrada."
+)
+BATCH_ISSUES_NOT_ROOTS = (
+    "[FALHA] Estes RDM não são raízes pendentes do projeto {project}: {ids}.\n"
+    "Confira o projeto (--project) e se a issue é raiz (sem pai) do tracker certo. "
+    "Nada foi migrado."
+)
+BATCH_ISSUES_ALREADY = "[--] Já migrados, fora da fila: {ids}."
 CLI_HELP_BATCH_RESUME = "Retoma a execução informada, refazendo pendentes e falhas."
 CLI_HELP_BATCH_REPORTS = "Diretório dos relatórios (padrão: reports)."
 CLI_HELP_BATCH_PURGE_RECORD = "Registro da fase 0, incorporado ao resumo final."

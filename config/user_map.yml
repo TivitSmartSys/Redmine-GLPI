@@ -21,6 +21,13 @@
 # the full name settles it:
 #     teodoro.lima  -> 72  teodoro.oliveira  "TEODORO OLIVEIRA LIMA"
 #     henrique.sokal-> 278 henrique.hsokal   "HENRIQUE SOKAL"
+#
+# A THIRD, added 2026-11-12 on the manager's explicit confirmation - not by
+# measurement. Redmine exposes only the login (assigned_to.name is the login
+# itself, so no full name was available to settle it):
+#     fabio.ioliveira -> 899 fabio.marins  "FABIO MARINS DE OLIVEIRA" (active)
+# Account 899 did not exist when this file was rebuilt on 2026-09-03. Fabio is
+# the assignee of the newest HYDRO roots (20856-20858 and on).
 # Nothing else was matched this way. The remaining 28 were checked against
 # every account on the instance, by login and by first name + surname, and have
 # none - they are recorded below with `glpi_id: null` so the report names them
@@ -77,7 +84,7 @@ users:
   85: {glpi_id: null, login: "antonio.albuquerque"} # 176 issues
   96: {glpi_id: null, login: "aleff.arruda"}   # 173 issues
   91: {glpi_id: null, login: "thaina.pereira"} # 142 issues
-  200: {glpi_id: null, login: "fabio.ioliveira"} # 128 issues
+  200: {glpi_id: 899, login: "fabio.ioliveira"} # 128 issues - login diferente: fabio.marins = FABIO MARINS DE OLIVEIRA (confirmado pelo responsável, 2026-11-12)
   57: {glpi_id: null, login: "bruno.asantos"}  # 115 issues
   75: {glpi_id: null, login: "cassio.freitas"} # 104 issues
   67: {glpi_id: null, login: "monica.noroes"}  # 58 issues

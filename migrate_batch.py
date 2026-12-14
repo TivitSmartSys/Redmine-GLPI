@@ -19,7 +19,12 @@ from pathlib import Path
 
 from batch.report import render_summary
 from batch.runner import run_batch
-from batch.selection import REDMINE_PROJECTS, pending_roots
+from batch.selection import (
+    REDMINE_PROJECTS,
+    migrated_markers,
+    pending_roots,
+    select_issues,
+)
 from clients.errors import ApiError
 from clients.glpi import GlpiClient
 from clients.redmine import RedmineClient
@@ -44,6 +49,7 @@ def build_parser() -> argparse.ArgumentParser:
     parser.add_argument("--apply", action="store_true", help=messages.CLI_HELP_APPLY)
     parser.add_argument("--yes", action="store_true", help=messages.CLI_HELP_YES)
     parser.add_argument("--limit", type=int, default=None, help=messages.CLI_HELP_BATCH_LIMIT)
+    parser.add_argument("--issues", default=None, help=messages.CLI_HELP_BATCH_ISSUES)
     parser.add_argument("--resume", default=False, help=messages.CLI_HELP_BATCH_RESUME)
     parser.add_argument("--db", default=str(DEFAULT_DB_PATH), help=messages.CLI_HELP_DB)
     parser.add_argument("--reports", default="reports", help=messages.CLI_HELP_BATCH_REPORTS)
@@ -99,14 +105,33 @@ def main(argv: list[str] | None = None) -> int:
                         return EXIT_CONFIG
                     queue = ledger.pending(run_id)
                 else:
-                    run_id = ledger.start_run(args.project)
                     # The Redmine project identifier is passed as well as the
                     # tracker: --project must scope by project, not merely by a
                     # tracker that happens to live in one.
                     queue = pending_roots(
                         glpi, redmine, tracker,
-                        limit=args.limit, project_id=args.project,
+                        limit=None if args.issues else args.limit,
+                        project_id=args.project,
                     )
+                    if args.issues:
+                        wanted = [int(x) for x in str(args.issues).replace(" ", "").split(",") if x]
+                        queue, already, not_roots = select_issues(
+                            queue, wanted, migrated_markers(glpi)
+                        )
+                        if not_roots:
+                            print(
+                                messages.BATCH_ISSUES_NOT_ROOTS.format(
+                                    project=args.project,
+                                    ids=", ".join(map(str, not_roots)),
+                                ),
+                                file=sys.stderr,
+                            )
+                            return EXIT_CONFIG
+                        if already:
+                            print(messages.BATCH_ISSUES_ALREADY.format(
+                                ids=", ".join(map(str, already))
+                            ))
+                    run_id = ledger.start_run(args.project)
                     ledger.queue(run_id, queue)
 
                 print(messages.BATCH_QUEUE.format(count=len(queue), run_id=run_id))

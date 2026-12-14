@@ -7,7 +7,7 @@ issues at all, of any tracker, so it has no entry here.
 
 from __future__ import annotations
 
-from config.settings import ITEMTYPE_ADDITIONAL_FIELDS
+from config.settings import MARKER_SOURCES
 
 # Redmine project identifier -> the root tracker whose issues live in it.
 # Each project holds exactly one root tracker; the asymmetry is measured, not
@@ -26,12 +26,16 @@ def migrated_markers(glpi) -> set[int]:
     difference between a minute and an hour before any work starts. Non-numeric
     markers are ignored - the poisoned import left values like 'RDM123' and an
     ISO timestamp behind.
+
+    One read per container in MARKER_SOURCES: the inactive container 17 still
+    holds the markers of every project migrated before 2026-11-12.
     """
     found: set[int] = set()
-    for row in glpi.iter_all_rows(ITEMTYPE_ADDITIONAL_FIELDS):
-        value = str(row.get("rdmfield") or "").strip()
-        if value.isdigit():
-            found.add(int(value))
+    for itemtype, column in MARKER_SOURCES:
+        for row in glpi.iter_all_rows(itemtype):
+            value = str(row.get(column) or "").strip()
+            if value.isdigit():
+                found.add(int(value))
     return found
 
 
@@ -68,3 +72,21 @@ def pending_roots(
         if rid not in already
     ]
     return pending if limit is None else pending[:limit]  # Test None explicitly; limit=0 must mean none, not all.
+
+
+def select_issues(
+    pending: list[int], wanted: list[int], migrated: set[int]
+) -> tuple[list[int], list[int], list[int]]:
+    """Restrict a pending queue to the RDM ids the operator named (--issues).
+
+    Returns (queue, already_migrated, not_roots). The queue keeps Redmine's
+    order. An id that is neither pending nor migrated is not a root of this
+    project at all - a child, another tracker, another project - and is
+    refused rather than migrated as a project: the batch never builds a plan
+    for an issue its own root selection did not produce.
+    """
+    wanted_set = set(wanted)
+    queue = [rid for rid in pending if rid in wanted_set]
+    already = sorted(wanted_set & migrated)
+    not_roots = sorted(wanted_set - set(queue) - migrated)
+    return queue, already, not_roots

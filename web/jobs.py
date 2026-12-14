@@ -827,7 +827,7 @@ class JobManager:
             ) as glpi, RedmineClient(
                 settings.redmine_url, settings.redmine_api_key
             ) as redmine:
-                rows = status_tool.collect(glpi, conn, redmine if verify else None)
+                rows = status_tool.collect(glpi, conn, redmine, verify=verify)
                 print(messages.UI_STATUS_MEASURING)
                 scope = status_tool.measure_scope(redmine)
                 imported = status_tool.measure_imported(glpi, rows)
@@ -847,7 +847,15 @@ class JobManager:
         # the cache, so this file is for sharing and for the CLI's own users -
         # not the tab's source.
         try:
-            page = status_tool.render_html(rows, snapshot.totals())
+            findings = status_tool.collect_findings(
+                self._db_path, reports_dir, {row.redmine_id for row in rows}
+            )
+            page = status_tool.render_html(
+                rows, snapshot.totals(), findings,
+                links=status_tool.page_links(
+                    self._settings.glpi_url, self._settings.redmine_url
+                ),
+            )
             (reports_dir / "status.html").write_text(page, encoding="utf-8")
         except OSError as exc:
             # The reading is done and cached; a disk problem must not turn a
